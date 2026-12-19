@@ -1,0 +1,13 @@
+# 构建产物（含 FetchContent 依赖、SPIR-V、参考帧截图与基线）
+build/
+.vs/
+out/
+
+# IDE
+*.user
+*.suo
+.vscode/
+
+# 运行时生成的编辑器布局与测试临时场景
+imgui.ini
+assets/.test_*

@@ -1,0 +1,57 @@
+{
+  "version": "1.1",
+  "camera": {
+    "position": [0.0, 5.0, 16.0],
+    "target": [0.0, 1.0, -2.0],
+    "fovY": 55.0,
+    "near": 0.1,
+    "far": 120.0,
+    "moveSpeed": 6.0
+  },
+  "lights": [
+    {
+      "direction": [-0.5, -1.0, -0.4],
+      "color": [1.0, 0.95, 0.88],
+      "intensity": 3.0,
+      "ambient": 0.18
+    },
+    {
+      "direction": [0.7, -0.6, -0.2],
+      "color": [0.45, 0.6, 1.0],
+      "intensity": 1.4,
+      "ambient": 0.18
+    },
+    {
+      "direction": [0.2, -0.3, 1.0],
+      "color": [1.0, 0.55, 0.3],
+      "intensity": 1.2,
+      "ambient": 0.18
+    }
+  ],
+  "meshes": [
+    { "gltf": "mesh01.gltf", "position": [-8.0, 0.0, -2.0], "rotationY": 15.0, "scale": [0.28, 0.28, 0.28] },
+    { "gltf": "mesh01.gltf", "position": [-4.0, 0.0, -4.0], "rotationY": 40.0, "scale": [0.28, 0.28, 0.28] },
+    { "gltf": "mesh01.gltf", "position": [0.0, 0.0, -5.0], "rotationY": 0.0, "scale": [0.3, 0.3, 0.3] },
+    { "gltf": "mesh01.gltf", "position": [4.0, 0.0, -4.0], "rotationY": -40.0, "scale": [0.28, 0.28, 0.28] },
+    { "gltf": "mesh01.gltf", "position": [8.0, 0.0, -2.0], "rotationY": -15.0, "scale": [0.28, 0.28, 0.28] },
+    { "gltf": "mesh01.gltf", "position": [-6.0, 0.0, 2.0], "rotationY": 70.0, "scale": [0.24, 0.24, 0.24] },
+    { "gltf": "mesh01.gltf", "position": [-2.0, 0.0, 1.0], "rotationY": 120.0, "scale": [0.24, 0.24, 0.24] },
+    { "gltf": "mesh01.gltf", "position": [2.0, 0.0, 1.0], "rotationY": -120.0, "scale": [0.24, 0.24, 0.24] },
+    { "gltf": "mesh01.gltf", "position": [6.0, 0.0, 2.0], "rotationY": -70.0, "scale": [0.24, 0.24, 0.24] },
+    { "gltf": "mesh01.gltf", "position": [0.0, 0.0, 4.0], "rotationY": 180.0, "scale": [0.22, 0.22, 0.22] }
+  ],
+  "sprites": {
+    "count": 40,
+    "columns": 10,
+    "atlasColumns": 4,
+    "atlasRows": 4,
+    "origin": [-3.6, 0.8, 6.5],
+    "spacing": [0.8, 0.7],
+    "size": [0.7, 0.45],
+    "alpha": 0.86,
+    "spinDegreesPerSecond": 25.0
+  },
+  "hud": {
+    "text": "STRATUM ENGINE P1 | 50 ENTITIES + 3 LIGHTS | EDITOR + POST FX | WASD FREE-FLY"
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "camera": {
+    "position": [0.0, 3.6, 12.0],
+    "target": [0.0, 1.2, -6.0],
+    "fovY": 55.0,
+    "near": 0.1,
+    "far": 100.0,
+    "moveSpeed": 5.0
+  },
+  "light": {
+    "direction": [-0.45, -1.0, -0.35],
+    "color": [1.0, 0.96, 0.9],
+    "ambient": 0.18
+  },
+  "mesh": {
+    "gltf": "mesh01.gltf",
+    "position": [0.0, 0.0, 0.0],
+    "rotationY": 0.0,
+    "scale": [1.0, 1.0, 1.0]
+  },
+  "sprites": {
+    "count": 256,
+    "columns": 16,
+    "origin": [-4.8, 0.2, -7.2],
+    "spacing": [0.62, 0.36],
+    "size": [0.56, 0.32],
+    "atlasColumns": 4,
+    "atlasRows": 4
+  },
+  "hud": {
+    "text": "STRATUM ENGINE P0 | MESH+SPRITES+HUD | WASD FREE-FLY | ESC QUIT!"
+  }
+}
