@@ -33,6 +33,7 @@ add_library(stratum_core STATIC
   src/render/sprite_batch.cpp
   src/scene/world.cpp
   src/scene/scene_document.cpp
+  src/scene/particle_system.cpp
   src/debug/debug_draw.cpp
   src/asset/gltf_loader.cpp
   src/asset/font_atlas.cpp

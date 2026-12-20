@@ -22,6 +22,7 @@
 #include "stratum/render/post_process.h"
 #include "stratum/render/sprite_batch.h"
 #include "stratum/rhi/irhi.h"
+#include "stratum/scene/particle_system.h"
 #include "stratum/scene/world.h"
 
 namespace {
@@ -44,6 +45,8 @@ struct Options {
   bool fxaa = true;
   // 编辑器界面语言（默认中文，--lang=en 切回英文）。
   std::string lang = "zh";
+  // 粒子系统演示（默认关闭，不影响既有参考帧）。
+  bool particles = false;
 };
 
 bool ParseU32(const char* text, std::uint32_t* out) {
@@ -137,6 +140,16 @@ bool ParseArgs(int argc, char** argv, Options* opt) {
         return false;
       }
       opt->lang = value;
+    } else if (arg.rfind("--particles=", 0) == 0) {
+      const std::string value = arg.substr(12);
+      if (value == "on") {
+        opt->particles = true;
+      } else if (value == "off") {
+        opt->particles = false;
+      } else {
+        std::fprintf(stderr, "stratum: --particles expects on|off\n");
+        return false;
+      }
     } else if (arg.rfind("--exposure=", 0) == 0) {
       if (!ParseFloat(arg.c_str() + 11, &opt->exposure) || opt->exposure <= 0.0f) {
         std::fprintf(stderr, "stratum: --exposure expects a positive float\n");
@@ -258,8 +271,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr,
                  "usage: stratum_app [--backend=gl|null|vulkan] [--scene=<path>] [--frames=<n>] "
                  "[--width=<n>] [--height=<n>] [--capture=<png>] [--post=on|off] [--editor=on|off] "
-                 "[--debug=on|off] [--views=1|2] [--lang=en|zh] [--exposure=<f>] [--bloom-threshold=<f>] "
-                 "[--bloom-intensity=<f>] [--fxaa=on|off]\n");
+                 "[--debug=on|off] [--views=1|2] [--lang=en|zh] [--particles=on|off] [--exposure=<f>] "
+                 "[--bloom-threshold=<f>] [--bloom-intensity=<f>] [--fxaa=on|off]\n");
     return 2;
   }
 
@@ -325,6 +338,14 @@ int main(int argc, char** argv) {
   }
   const std::uint16_t fontAtlasId = sprites.RegisterAtlas(font.Texture(), font.Sampler());
   font.SetAtlasId(fontAtlasId);
+
+  // 引擎系统扩展：CPU 粒子系统（固定种子，--frames 下可复现）。
+  stratum::scene::ParticleSystem particles;
+  const auto drawParticles = [&](stratum::render::SpriteBatch& batch) {
+    if (!opt.particles) return;
+    particles.Render(batch, stratum::rhi::layer::kTransparentWorld2D, font.AtlasId(),
+                     {font.WhiteU0(), font.WhiteV0()}, {font.WhiteU1(), font.WhiteV1()});
+  };
 
   // P2 分屏：右视口用独立的 SpriteBatch，避免两个视口在同一帧覆盖动态顶点缓冲。
   std::unique_ptr<stratum::render::SpriteBatch> spritesB;
@@ -468,6 +489,7 @@ int main(int argc, char** argv) {
       ++steps;
     }
     world.SetInterpolationAlpha(accumulator / kFixedDt);
+    if (opt.particles) particles.Update(dt);
 
     updateSecondaryCamera();
 
@@ -482,6 +504,7 @@ int main(int argc, char** argv) {
       queue.BeginFrame(pass);
       sprites.BeginFrame();
       world.Extract(camera, queue, renderer, sprites);
+      drawParticles(sprites);
       if (opt.debug) {
         debugDraw.BeginFrame();
         BuildDebugAabbs(world, debugDraw);
@@ -493,6 +516,7 @@ int main(int argc, char** argv) {
       queueB->BeginFrame(splitPassB);
       spritesB->BeginFrame();
       world.Extract(*secondaryCamera, *queueB, renderer, *spritesB);
+      drawParticles(*spritesB);
       if (opt.debug) {
         debugDraw.BeginFrame();
         BuildDebugAabbs(world, debugDraw);
@@ -531,6 +555,7 @@ int main(int argc, char** argv) {
       queue.BeginFrame(pass);
       sprites.BeginFrame();
       world.Extract(camera, queue, renderer, sprites);
+      drawParticles(sprites);
       if (opt.debug) {
         debugDraw.BeginFrame();
         BuildDebugAabbs(world, debugDraw);
@@ -551,6 +576,7 @@ int main(int argc, char** argv) {
       queue.BeginFrame(pass);
       sprites.BeginFrame();
       world.Extract(camera, queue, renderer, sprites);
+      drawParticles(sprites);
       if (opt.debug) {
         debugDraw.BeginFrame();
         BuildDebugAabbs(world, debugDraw);
