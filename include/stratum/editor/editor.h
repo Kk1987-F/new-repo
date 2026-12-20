@@ -23,13 +23,13 @@ struct ImFont;
 
 namespace stratum::editor {
 
-// 界面语言：英文为默认（与 P1/P2 截图一致），中文需要可用的 CJK 字体。
+// 界面语言：默认为中文（无 CJK 字体时回退英文），--lang=en 可切回英文。
 enum class Language { English = 0, Chinese = 1 };
 
 class Editor {
  public:
   bool Initialize(void* nativeWindow, scene::World& world, render::Renderer& renderer, rhi::IRHI& rhi,
-                  const std::string& iniPath, Language language = Language::English);
+                  const std::string& iniPath, Language language = Language::Chinese);
   void Shutdown();
 
   void BeginFrame();
@@ -99,7 +99,7 @@ class Editor {
   std::string m_iniBasePath = "build/imgui.ini";
   // io.IniFilename 指向这里：切换语言时重新赋值并刷新指针，避免悬空。
   std::string m_iniActive;
-  Language m_language = Language::English;
+  Language m_language = Language::Chinese;
   ImFont* m_fontDefault = nullptr;
   ImFont* m_fontCjk = nullptr;
   std::string m_cjkFontPath;

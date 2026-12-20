@@ -42,8 +42,8 @@ struct Options {
   float bloomThreshold = 0.9f;
   float bloomIntensity = 0.6f;
   bool fxaa = true;
-  // 编辑器界面语言。
-  std::string lang = "en";
+  // 编辑器界面语言（默认中文，--lang=en 切回英文）。
+  std::string lang = "zh";
 };
 
 bool ParseU32(const char* text, std::uint32_t* out) {
