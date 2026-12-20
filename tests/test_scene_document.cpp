@@ -116,6 +116,65 @@ void RunSceneDocumentTests() {
   std::filesystem::remove(worldA);
   std::filesystem::remove(worldB);
 
+  // B4（P2 场景序列化增强）：逐实体 sprite 修改必须随 Save/Load 保留（此前只保存参数场，修改丢失）。
+  const std::filesystem::path spritePath = "assets/.test_sprite_instances.json";
+  const auto firstSprite = [](scene::World& world) -> entt::entity {
+    for (const entt::entity entity : world.Entities()) {
+      if (world.EntityType(entity) == "Sprite") return entity;
+    }
+    return entt::null;
+  };
+  std::size_t savedSpriteCount = 0;
+  {
+    WorldHarness saveHarness;
+    EXPECT_TRUE(saveHarness.Initialize(source.string()));
+    scene::World& world = saveHarness.World();
+    savedSpriteCount = world.SpriteCount();
+    const entt::entity target = firstSprite(world);
+    EXPECT_TRUE(target != entt::null);
+    if (target != entt::null) {
+      scene::SpriteRenderer sprite;
+      EXPECT_TRUE(world.GetSprite(target, &sprite));
+      sprite.tint = {0.25f, 0.5f, 0.75f, 0.5f};
+      sprite.size = {1.25f, 0.75f};
+      sprite.rotationDeg = 33.0f;
+      EXPECT_TRUE(world.SetSprite(target, sprite));
+      scene::Transform transform;
+      EXPECT_TRUE(world.GetTransform(target, &transform));
+      transform.position = {3.0f, 4.0f, -5.0f};
+      EXPECT_TRUE(world.SetTransform(target, transform));
+      EXPECT_TRUE(world.Save(spritePath.string(), &error));
+    }
+  }
+  {
+    WorldHarness loadHarness;
+    const bool spriteLoaded = loadHarness.Initialize(spritePath.string());
+    EXPECT_TRUE(spriteLoaded);
+    if (spriteLoaded) {
+      scene::World& world = loadHarness.World();
+      EXPECT_EQ(world.SpriteCount(), savedSpriteCount);
+      const entt::entity target = firstSprite(world);
+      EXPECT_TRUE(target != entt::null);
+      if (target != entt::null) {
+        scene::SpriteRenderer sprite;
+        EXPECT_TRUE(world.GetSprite(target, &sprite));
+        EXPECT_TRUE(std::fabs(sprite.tint.x - 0.25f) < 1e-4f);
+        EXPECT_TRUE(std::fabs(sprite.tint.y - 0.5f) < 1e-4f);
+        EXPECT_TRUE(std::fabs(sprite.tint.z - 0.75f) < 1e-4f);
+        EXPECT_TRUE(std::fabs(sprite.tint.w - 0.5f) < 1e-4f);
+        EXPECT_TRUE(std::fabs(sprite.size.x - 1.25f) < 1e-4f);
+        EXPECT_TRUE(std::fabs(sprite.size.y - 0.75f) < 1e-4f);
+        EXPECT_TRUE(std::fabs(sprite.rotationDeg - 33.0f) < 1e-4f);
+        scene::Transform transform;
+        EXPECT_TRUE(world.GetTransform(target, &transform));
+        EXPECT_TRUE(std::fabs(transform.position.x - 3.0f) < 1e-4f);
+        EXPECT_TRUE(std::fabs(transform.position.y - 4.0f) < 1e-4f);
+        EXPECT_TRUE(std::fabs(transform.position.z + 5.0f) < 1e-4f);
+      }
+    }
+  }
+  std::filesystem::remove(spritePath);
+
   // B3/B7：编辑器修改 Transform 与删除实体。
   WorldHarness harness;
   const bool initialized = harness.Initialize(source.string());

@@ -43,11 +43,26 @@ struct SpriteFieldDesc {
   float spinDegreesPerSecond = 0.0f;  // P1：固定步长插值演示；0 = 静止
 };
 
+// P2 场景序列化增强：显式 sprite 实例。非空时优先于 sprites 参数场，
+// 使编辑器对单个 sprite 的位置/尺寸/着色/UV/layer/旋转修改可持久化；老场景文件无此键，行为不变。
+struct SpriteInstanceDesc {
+  std::string name;
+  glm::vec3 position{0.0f};
+  glm::vec2 size{0.5f, 0.5f};
+  float rotationDeg = 0.0f;
+  glm::vec4 tint{1.0f};
+  glm::vec2 uvMin{0.0f, 0.0f};
+  glm::vec2 uvMax{1.0f, 1.0f};
+  std::uint32_t layer = 96;  // rhi::layer::kTransparentWorld2D
+  float spinDegreesPerSecond = 0.0f;
+};
+
 struct SceneDocument {
   CameraDesc camera;
   std::vector<LightDesc> lights;
   std::vector<MeshInstanceDesc> meshes;
   SpriteFieldDesc sprites;
+  std::vector<SpriteInstanceDesc> spriteInstances;
   std::string hudText;
   std::string version = "1.0";
 };

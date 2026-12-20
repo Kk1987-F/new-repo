@@ -65,6 +65,7 @@ class World {
   entt::entity CreateMeshEntity(const MeshInstanceDesc& desc, const stratum::asset::Mesh& mesh,
                                 const std::string& name, render::Renderer& renderer);
   void CreateSpriteEntities();
+  void CreateSpriteInstances();
 
   entt::registry m_registry;
   render::Camera3D m_camera;

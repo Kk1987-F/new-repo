@@ -29,6 +29,14 @@ glm::vec2 ReadVec2(const Value* value, const glm::vec2& fallback) {
           static_cast<float>(value->array[1].NumberOr(fallback.y))};
 }
 
+glm::vec4 ReadVec4(const Value* value, const glm::vec4& fallback) {
+  if (value == nullptr || !value->IsArray() || value->array.size() < 4) return fallback;
+  return {static_cast<float>(value->array[0].NumberOr(fallback.x)),
+          static_cast<float>(value->array[1].NumberOr(fallback.y)),
+          static_cast<float>(value->array[2].NumberOr(fallback.z)),
+          static_cast<float>(value->array[3].NumberOr(fallback.w))};
+}
+
 float ReadNumber(const Value* object, const char* key, float fallback) {
   if (object == nullptr) return fallback;
   const Value* value = object->Find(key);
@@ -56,6 +64,20 @@ MeshInstanceDesc ReadMesh(const Value& value) {
   mesh.rotationY = ReadNumber(&value, "rotationY", mesh.rotationY);
   mesh.scale = ReadVec3(value.Find("scale"), mesh.scale);
   return mesh;
+}
+
+SpriteInstanceDesc ReadSpriteInstance(const Value& value) {
+  SpriteInstanceDesc desc;
+  if (const Value* name = value.Find("name")) desc.name = name->StringOr("");
+  desc.position = ReadVec3(value.Find("position"), desc.position);
+  desc.size = ReadVec2(value.Find("size"), desc.size);
+  desc.rotationDeg = ReadNumber(&value, "rotationDeg", desc.rotationDeg);
+  desc.tint = ReadVec4(value.Find("tint"), desc.tint);
+  desc.uvMin = ReadVec2(value.Find("uvMin"), desc.uvMin);
+  desc.uvMax = ReadVec2(value.Find("uvMax"), desc.uvMax);
+  desc.layer = ReadU32(&value, "layer", desc.layer);
+  desc.spinDegreesPerSecond = ReadNumber(&value, "spinDegreesPerSecond", desc.spinDegreesPerSecond);
+  return desc;
 }
 
 std::string EscapeJson(const std::string& text) {
@@ -87,6 +109,10 @@ void WriteVec3(std::ostringstream& out, const glm::vec3& value) {
 }
 
 void WriteVec2(std::ostringstream& out, const glm::vec2& value) { out << '[' << value.x << ", " << value.y << ']'; }
+
+void WriteVec4(std::ostringstream& out, const glm::vec4& value) {
+  out << '[' << value.x << ", " << value.y << ", " << value.z << ", " << value.w << ']';
+}
 
 }  // namespace
 
@@ -135,6 +161,10 @@ bool LoadSceneDocument(const std::string& path, SceneDocument* out, std::string*
     document.sprites.alpha = ReadNumber(sprites, "alpha", document.sprites.alpha);
     document.sprites.spinDegreesPerSecond =
         ReadNumber(sprites, "spinDegreesPerSecond", document.sprites.spinDegreesPerSecond);
+  }
+
+  if (const Value* instances = root.Find("spriteInstances"); instances != nullptr && instances->IsArray()) {
+    for (const Value& item : instances->array) document.spriteInstances.push_back(ReadSpriteInstance(item));
   }
 
   if (const Value* hud = root.Find("hud")) {
@@ -200,6 +230,28 @@ bool SaveSceneDocument(const std::string& path, const SceneDocument& document, s
   out << ",\n    \"alpha\": " << document.sprites.alpha << ",\n";
   out << "    \"spinDegreesPerSecond\": " << document.sprites.spinDegreesPerSecond << "\n";
   out << "  },\n";
+
+  if (!document.spriteInstances.empty()) {
+    out << "  \"spriteInstances\": [\n";
+    for (std::size_t i = 0; i < document.spriteInstances.size(); ++i) {
+      const SpriteInstanceDesc& desc = document.spriteInstances[i];
+      out << "    {\n      \"name\": \"" << EscapeJson(desc.name) << "\",\n      \"position\": ";
+      WriteVec3(out, desc.position);
+      out << ",\n      \"size\": ";
+      WriteVec2(out, desc.size);
+      out << ",\n      \"rotationDeg\": " << desc.rotationDeg << ",\n      \"tint\": ";
+      WriteVec4(out, desc.tint);
+      out << ",\n      \"uvMin\": ";
+      WriteVec2(out, desc.uvMin);
+      out << ",\n      \"uvMax\": ";
+      WriteVec2(out, desc.uvMax);
+      out << ",\n      \"layer\": " << desc.layer
+          << ",\n      \"spinDegreesPerSecond\": " << desc.spinDegreesPerSecond << "\n    }";
+      out << (i + 1 < document.spriteInstances.size() ? ",\n" : "\n");
+    }
+    out << "  ],\n";
+  }
+
   out << "  \"hud\": {\n    \"text\": \"" << EscapeJson(document.hudText) << "\"\n  }\n";
   out << "}\n";
 

@@ -139,6 +139,32 @@ void World::CreateSpriteEntities() {
   }
 }
 
+// P2 场景序列化增强：显式实例列表（spriteInstances）优先于参数场。
+void World::CreateSpriteInstances() {
+  for (std::size_t i = 0; i < m_document.spriteInstances.size(); ++i) {
+    const SpriteInstanceDesc& desc = m_document.spriteInstances[i];
+    Transform transform;
+    transform.position = desc.position;
+    SpriteRenderer sprite;
+    sprite.size = desc.size;
+    sprite.rotationDeg = desc.rotationDeg;
+    sprite.tint = desc.tint;
+    sprite.uvMin = desc.uvMin;
+    sprite.uvMax = desc.uvMax;
+    sprite.atlas = 0;
+    sprite.layer = static_cast<std::uint8_t>(desc.layer > 255u ? 255u : desc.layer);
+    sprite.worldSpace = true;
+    const entt::entity entity = m_registry.create();
+    m_registry.emplace<Name>(
+        entity, Name{desc.name.empty() ? "sprite[" + std::to_string(i) + "]" : desc.name});
+    m_registry.emplace<Transform>(entity, transform);
+    m_registry.emplace<SpriteRenderer>(entity, sprite);
+    if (desc.spinDegreesPerSecond != 0.0f) {
+      m_registry.emplace<Spin>(entity, Spin{desc.spinDegreesPerSecond, 0.0f, 0.0f});
+    }
+  }
+}
+
 bool World::Load(const std::string& scenePath, rhi::IRHI& rhi, render::Renderer& renderer) {
   (void)rhi;
   std::string error;
@@ -190,7 +216,11 @@ bool World::Load(const std::string& scenePath, rhi::IRHI& rhi, render::Renderer&
     }
     CreateMeshEntity(desc, found->second, "mesh[" + std::to_string(i) + "]", renderer);
   }
-  CreateSpriteEntities();
+  if (m_document.spriteInstances.empty()) {
+    CreateSpriteEntities();
+  } else {
+    CreateSpriteInstances();
+  }
 
   std::printf(
       "stratum: scene=%s camera=(%.2f,%.2f,%.2f) meshes=%zu sprites=%zu lights=%u hud=%zu\n",
@@ -329,6 +359,27 @@ bool World::Save(const std::string& path, std::string* error) const {  SceneDocu
     desc.rotationY = transform->rotationYDeg;
     desc.scale = transform->scale;
     document.meshes.push_back(desc);
+  }
+  // P2 场景序列化增强：逐实体保存 sprite，编辑器的单实体修改不再丢失。
+  // 顺序与 Entities()（实体 ID 升序 = 创建顺序）一致，保证 Save→Load→Save 逐字节稳定。
+  document.spriteInstances.clear();
+  for (const entt::entity entity : Entities()) {
+    const SpriteRenderer* sprite = m_registry.try_get<SpriteRenderer>(entity);
+    const Transform* transform = m_registry.try_get<Transform>(entity);
+    if (sprite == nullptr || transform == nullptr) continue;
+    SpriteInstanceDesc desc;
+    desc.name = EntityName(entity);
+    desc.position = transform->position;
+    desc.size = sprite->size;
+    desc.rotationDeg = sprite->rotationDeg;
+    desc.tint = sprite->tint;
+    desc.uvMin = sprite->uvMin;
+    desc.uvMax = sprite->uvMax;
+    desc.layer = sprite->layer;
+    if (const Spin* spin = m_registry.try_get<Spin>(entity)) {
+      desc.spinDegreesPerSecond = spin->degreesPerSecond;
+    }
+    document.spriteInstances.push_back(desc);
   }
   return SaveSceneDocument(path, document, error);
 }
