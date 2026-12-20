@@ -38,6 +38,28 @@ void main() {
 }
 )";
 
+// P2 后处理增强：可分离高斯模糊（9-tap 等效，线性采样 5 次），params1.xy 为 texel 方向。
+constexpr char kBlurFragmentShader[] = R"(#version 460 core
+in vec2 vUv;
+uniform sampler2D uTex;
+out vec4 oColor;
+
+layout(std140, binding = 1) uniform PushBlock {
+  vec4 params0;
+  vec4 params1;  // xy = 模糊方向：(1,0) 水平 / (0,1) 垂直
+};
+
+void main() {
+  vec2 texel = params1.xy / vec2(textureSize(uTex, 0));
+  vec3 c = texture(uTex, vUv).rgb * 0.227027;
+  c += texture(uTex, vUv + texel * 1.384615).rgb * 0.316216;
+  c += texture(uTex, vUv - texel * 1.384615).rgb * 0.316216;
+  c += texture(uTex, vUv + texel * 3.230769).rgb * 0.070270;
+  c += texture(uTex, vUv - texel * 3.230769).rgb * 0.070270;
+  oColor = vec4(c, 1.0);
+}
+)";
+
 constexpr char kTonemapFragmentShader[] = R"(#version 460 core
 in vec2 vUv;
 uniform sampler2D uTex;
@@ -190,6 +212,8 @@ bool PostProcess::CreateResources() {
   colorDesc.size = {std::max(1u, m_extent.width / 4u), std::max(1u, m_extent.height / 4u)};
   colorDesc.debugName = "post.bloom";
   m_bloom = m_rhi.CreateTexture(colorDesc);
+  colorDesc.debugName = "post.bloom.blur";
+  m_bloomBlur = m_rhi.CreateTexture(colorDesc);
 
   colorDesc.size = m_extent;
   colorDesc.debugName = "post.ldr";
@@ -223,14 +247,16 @@ bool PostProcess::CreateResources() {
   m_rhi.WriteBuffer(m_indexBuffer, 0, indices, sizeof(indices));
 
   m_brightPipeline = BuildPipeline(kBrightFragmentShader, rhi::BlendMode::Opaque, "pipeline.post.bright");
+  m_blurPipeline = BuildPipeline(kBlurFragmentShader, rhi::BlendMode::Opaque, "pipeline.post.blur");
   m_tonemapPipeline = BuildPipeline(kTonemapFragmentShader, rhi::BlendMode::Opaque, "pipeline.post.tonemap");
   m_bloomAddPipeline = BuildPipeline(kBloomAddFragmentShader, rhi::BlendMode::Add, "pipeline.post.bloomadd");
   m_fxaaPipeline = BuildPipeline(kFxaaFragmentShader, rhi::BlendMode::Opaque, "pipeline.post.fxaa");
 
   const bool ok = m_sceneColor != rhi::kInvalidHandle && m_bloom != rhi::kInvalidHandle &&
-                  m_ldr != rhi::kInvalidHandle && m_sampler != rhi::kInvalidHandle &&
-                  m_vertexBuffer != rhi::kInvalidHandle && m_indexBuffer != rhi::kInvalidHandle &&
-                  m_brightPipeline != rhi::kInvalidHandle && m_tonemapPipeline != rhi::kInvalidHandle &&
+                  m_bloomBlur != rhi::kInvalidHandle && m_ldr != rhi::kInvalidHandle &&
+                  m_sampler != rhi::kInvalidHandle && m_vertexBuffer != rhi::kInvalidHandle &&
+                  m_indexBuffer != rhi::kInvalidHandle && m_brightPipeline != rhi::kInvalidHandle &&
+                  m_blurPipeline != rhi::kInvalidHandle && m_tonemapPipeline != rhi::kInvalidHandle &&
                   m_bloomAddPipeline != rhi::kInvalidHandle && m_fxaaPipeline != rhi::kInvalidHandle;
   if (!ok) {
     std::fprintf(stderr, "stratum: 后处理资源创建失败\n");
@@ -240,11 +266,13 @@ bool PostProcess::CreateResources() {
 }
 
 void PostProcess::DestroyResources() {
-  const rhi::Handle pipelines[] = {m_brightPipeline, m_tonemapPipeline, m_bloomAddPipeline, m_fxaaPipeline};
+  const rhi::Handle pipelines[] = {m_brightPipeline, m_blurPipeline, m_tonemapPipeline, m_bloomAddPipeline,
+                                   m_fxaaPipeline};
   for (const rhi::Handle pipeline : pipelines) {
     if (pipeline != rhi::kInvalidHandle) m_rhi.Destroy(pipeline);
   }
   m_brightPipeline = rhi::kInvalidHandle;
+  m_blurPipeline = rhi::kInvalidHandle;
   m_tonemapPipeline = rhi::kInvalidHandle;
   m_bloomAddPipeline = rhi::kInvalidHandle;
   m_fxaaPipeline = rhi::kInvalidHandle;
@@ -253,12 +281,14 @@ void PostProcess::DestroyResources() {
   if (m_sampler != rhi::kInvalidHandle) m_rhi.Destroy(m_sampler);
   if (m_sceneColor != rhi::kInvalidHandle) m_rhi.Destroy(m_sceneColor);
   if (m_bloom != rhi::kInvalidHandle) m_rhi.Destroy(m_bloom);
+  if (m_bloomBlur != rhi::kInvalidHandle) m_rhi.Destroy(m_bloomBlur);
   if (m_ldr != rhi::kInvalidHandle) m_rhi.Destroy(m_ldr);
   m_vertexBuffer = rhi::kInvalidHandle;
   m_indexBuffer = rhi::kInvalidHandle;
   m_sampler = rhi::kInvalidHandle;
   m_sceneColor = rhi::kInvalidHandle;
   m_bloom = rhi::kInvalidHandle;
+  m_bloomBlur = rhi::kInvalidHandle;
   m_ldr = rhi::kInvalidHandle;
 }
 
@@ -266,14 +296,16 @@ void PostProcess::Render(rhi::Handle cmd) {
   if (!m_initialized) return;
   const rhi::Extent2D bloomExtent{std::max(1u, m_extent.width / 4u), std::max(1u, m_extent.height / 4u)};
 
-  // 与四个片元着色器的 PushBlock(vec4) 对应：x=阈值 y=强度 z=曝光 w=FXAA。
+  // 与片元着色器的 PushBlock 对应：params0 = (阈值, 强度, 曝光, FXAA)，params1 = 模糊方向。
   const float params0[4] = {m_params.bloomThreshold, m_params.bloomIntensity, m_params.exposure,
                             m_params.fxaa ? 1.0f : 0.0f};
-  const auto drawFullscreen = [&](rhi::Handle pipeline, rhi::Handle texture) {
+  const auto drawFullscreen = [&](rhi::Handle pipeline, rhi::Handle texture, float dirX = 0.0f,
+                                  float dirY = 0.0f) {
+    const float block[8] = {params0[0], params0[1], params0[2], params0[3], dirX, dirY, 0.0f, 0.0f};
     m_rhi.BindPipeline(cmd, pipeline);
     m_rhi.BindVertexBuffer(cmd, m_vertexBuffer);
     m_rhi.BindTexture(cmd, texture, m_sampler);
-    m_rhi.SetPushConstants(cmd, params0, sizeof(params0));
+    m_rhi.SetPushConstants(cmd, block, sizeof(block));
     rhi::DrawIndexedDesc draw;
     draw.indexBuffer = m_indexBuffer;
     draw.indexCount = 3;
@@ -292,23 +324,41 @@ void PostProcess::Render(rhi::Handle cmd) {
     pass.clearDepth = false;
     m_rhi.BeginRenderPass(cmd, pass);
   };
+  const auto setBloomViewport = [&]() {
+    m_rhi.SetViewport(cmd, {0.0f, 0.0f, static_cast<float>(bloomExtent.width),
+                            static_cast<float>(bloomExtent.height), 0.0f, 1.0f});
+  };
 
+  // 1) bright-pass：亮部提取到 1/4 分辨率。
   beginPass(m_bloom, true);
-  m_rhi.SetViewport(cmd, {0.0f, 0.0f, static_cast<float>(bloomExtent.width),
-                          static_cast<float>(bloomExtent.height), 0.0f, 1.0f});
+  setBloomViewport();
   drawFullscreen(m_brightPipeline, m_sceneColor);
   m_rhi.EndRenderPass(cmd);
 
+  // 2) 高斯模糊：水平 → 垂直（ping-pong），bloom 从硬边亮斑变成柔和泛光。
+  beginPass(m_bloomBlur, true);
+  setBloomViewport();
+  drawFullscreen(m_blurPipeline, m_bloom, 1.0f, 0.0f);
+  m_rhi.EndRenderPass(cmd);
+
+  beginPass(m_bloom, true);
+  setBloomViewport();
+  drawFullscreen(m_blurPipeline, m_bloomBlur, 0.0f, 1.0f);
+  m_rhi.EndRenderPass(cmd);
+
+  // 3) tonemap。
   beginPass(m_ldr, true);
   m_rhi.SetViewport(cmd, {0.0f, 0.0f, static_cast<float>(m_extent.width),
                           static_cast<float>(m_extent.height), 0.0f, 1.0f});
   drawFullscreen(m_tonemapPipeline, m_sceneColor);
   m_rhi.EndRenderPass(cmd);
 
+  // 4) bloom 叠加。
   beginPass(m_ldr, false);
   drawFullscreen(m_bloomAddPipeline, m_bloom);
   m_rhi.EndRenderPass(cmd);
 
+  // 5) FXAA 输出到后台缓冲。
   beginPass(m_rhi.GetBackBuffer(), false);
   drawFullscreen(m_fxaaPipeline, m_ldr);
   m_rhi.EndRenderPass(cmd);

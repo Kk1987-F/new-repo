@@ -27,6 +27,7 @@ SHADERS = [
     ("sprite.fs", "src/render/renderer.cpp", "kSpriteFragmentShader", "frag"),
     ("post.vs", "src/render/post_process.cpp", "kFullscreenVertexShader", "vert"),
     ("pipeline.post.bright", "src/render/post_process.cpp", "kBrightFragmentShader", "frag"),
+    ("pipeline.post.blur", "src/render/post_process.cpp", "kBlurFragmentShader", "frag"),
     ("pipeline.post.tonemap", "src/render/post_process.cpp", "kTonemapFragmentShader", "frag"),
     ("pipeline.post.bloomadd", "src/render/post_process.cpp", "kBloomAddFragmentShader", "frag"),
     ("pipeline.post.fxaa", "src/render/post_process.cpp", "kFxaaFragmentShader", "frag"),

@@ -44,8 +44,10 @@ class PostProcess {
   PostProcessParams m_params{};
   rhi::Handle m_sceneColor = rhi::kInvalidHandle;
   rhi::Handle m_bloom = rhi::kInvalidHandle;
+  rhi::Handle m_bloomBlur = rhi::kInvalidHandle;  // 高斯模糊 ping-pong
   rhi::Handle m_ldr = rhi::kInvalidHandle;
   rhi::Handle m_brightPipeline = rhi::kInvalidHandle;
+  rhi::Handle m_blurPipeline = rhi::kInvalidHandle;
   rhi::Handle m_tonemapPipeline = rhi::kInvalidHandle;
   rhi::Handle m_bloomAddPipeline = rhi::kInvalidHandle;
   rhi::Handle m_fxaaPipeline = rhi::kInvalidHandle;
