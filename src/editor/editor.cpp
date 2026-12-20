@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 #include <GLFW/glfw3.h>
@@ -53,30 +55,82 @@ bool MatchesFilter(const std::string& haystack, const char* filter) {
   return Lowered(haystack).find(Lowered(filter)) != std::string::npos;
 }
 
+// 每种语言一份 ini：窗口标题本地化后 ImGui 的 ini 键不同，避免互相覆盖布局。
+std::string IniPathForLanguage(const std::string& base, Language language) {
+  if (language != Language::Chinese) return base;
+  const std::filesystem::path path(base);
+  return (path.parent_path() / (path.stem().string() + "_zh" + path.extension().string())).string();
+}
+
+// 窗口标题改为 "显示名###稳定ID" 后，旧 ini（键为 "Hierarchy"）里的停靠信息不再适用，
+// 会出现面板脱坞浮窗。检测到旧格式时按新 ID 重建默认布局。
+bool LayoutUsesStableIds(const std::string& iniPath) {
+  std::ifstream file(iniPath, std::ios::binary);
+  if (!file) return false;
+  const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  return text.find("[Window][###Hierarchy]") != std::string::npos;
+}
+
 }  // namespace
 
 bool Editor::Initialize(void* nativeWindow, scene::World& world, render::Renderer& renderer, rhi::IRHI& rhi,
-                        const std::string& iniPath) {
+                        const std::string& iniPath, Language language) {
   m_world = &world;
   m_renderer = &renderer;
   m_rhi = &rhi;
-  m_iniPath = iniPath;
-  const std::filesystem::path iniParent = std::filesystem::path(m_iniPath).parent_path();
-  if (!iniParent.empty()) std::filesystem::create_directories(iniParent);
-  m_needDefaultLayout = !std::filesystem::exists(m_iniPath);
+  m_language = language;
+  m_iniBasePath = iniPath;
 
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
   io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-  io.IniFilename = m_iniPath.c_str();
   ImGui::StyleColorsDark();
   ImGuiStyle& style = ImGui::GetStyle();
   style.WindowRounding = 4.0f;
   style.FrameRounding = 3.0f;
   style.GrabRounding = 3.0f;
   style.WindowPadding = ImVec2(8.0f, 8.0f);
+
+  // 语言支持：英文沿用 ImGui 内置字体（保持既有截图一致），中文额外加载一份 CJK 字体，
+  // 切换语言只改 io.FontDefault，不重建字形纹理。
+  m_fontDefault = io.Fonts->AddFontDefault();
+  const char* cjkCandidates[] = {
+      "assets/fonts/NotoSansSC-Regular.ttf",
+      "assets/fonts/SourceHanSansSC-Regular.otf",
+      "C:/Windows/Fonts/msyh.ttc",   // 微软雅黑
+      "C:/Windows/Fonts/simhei.ttf",  // 黑体
+      "C:/Windows/Fonts/simsun.ttc",  // 宋体
+  };
+  for (const char* path : cjkCandidates) {
+    if (!std::filesystem::exists(path)) continue;
+    ImFontConfig config;
+    config.FontNo = 0;  // .ttc 取第一个字面
+    config.OversampleH = 2;
+    config.OversampleV = 1;
+    config.PixelSnapH = true;
+    m_fontCjk = io.Fonts->AddFontFromFileTTF(path, 16.0f, &config,
+                                             io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+    if (m_fontCjk != nullptr) {
+      m_cjkFontPath = path;
+      break;
+    }
+  }
+  io.Fonts->Build();
+  if (m_fontCjk == nullptr) {
+    // 没有 CJK 字体时中文无法显示，直接回退英文（避免出现方块/空白）。
+    if (m_language == Language::Chinese) m_language = Language::English;
+    std::fprintf(stderr, "stratum/editor: 未找到 CJK 字体，中文界面不可用（回退英文）\n");
+  }
+
+  // ini 在语言确定后解析一次：不同语言的窗口标题不同，各用一份布局文件。
+  m_iniPath = IniPathForLanguage(m_iniBasePath, m_language);
+  m_iniActive = m_iniPath;
+  io.IniFilename = m_iniActive.c_str();
+  const std::filesystem::path iniParent = std::filesystem::path(m_iniPath).parent_path();
+  if (!iniParent.empty()) std::filesystem::create_directories(iniParent);
+  m_needDefaultLayout = !std::filesystem::exists(m_iniPath) || !LayoutUsesStableIds(m_iniPath);
 
   if (!ImGui_ImplGlfw_InitForOpenGL(static_cast<GLFWwindow*>(nativeWindow), true)) {
     std::fprintf(stderr, "stratum/editor: ImGui_ImplGlfw_InitForOpenGL failed\n");
@@ -90,6 +144,7 @@ bool Editor::Initialize(void* nativeWindow, scene::World& world, render::Rendere
     return false;
   }
   m_initialized = true;
+  ApplyLanguage();
   // P2 编辑器增强：记录加载时的相机状态，供 Inspector 的 Reset Camera 使用。
   SyncCameraFields();
   m_homeEye = m_editEye;
@@ -98,8 +153,38 @@ bool Editor::Initialize(void* nativeWindow, scene::World& world, render::Rendere
   m_homeFovY = m_editFovY;
   m_homeNear = m_editNear;
   m_homeFar = m_editFar;
-  Log("Editor initialized (docking, 5 panels)");
+  Log(T("Editor initialized (docking, 5 panels)", "编辑器已初始化（停靠布局，5 个面板）"));
   return true;
+}
+
+void Editor::ApplyLanguage() {
+  if (!m_initialized) return;
+  ImGuiIO& io = ImGui::GetIO();
+  const bool chinese = m_language == Language::Chinese && m_fontCjk != nullptr;
+  io.FontDefault = chinese ? m_fontCjk : m_fontDefault;
+}
+
+void Editor::SetLanguage(Language language) {
+  if (language == Language::Chinese && m_fontCjk == nullptr) {
+    Log("Chinese UI unavailable: no CJK font found (fallback to English)");
+    std::fprintf(stderr, "stratum/editor: 中文界面不可用：未找到 CJK 字体\n");
+    return;
+  }
+  if (language == m_language) return;
+  m_language = language;
+  ApplyLanguage();
+  if (m_initialized) {
+    m_iniPath = IniPathForLanguage(m_iniBasePath, m_language);
+    m_iniActive = m_iniPath;
+    ImGui::GetIO().IniFilename = m_iniActive.c_str();
+    m_needDefaultLayout = !std::filesystem::exists(m_iniPath) || !LayoutUsesStableIds(m_iniPath);
+    if (m_needDefaultLayout) {
+      // 该语言首次使用：按当前语言重建成默认停靠布局。
+      m_layoutBuilt = false;
+    }
+    ImGui::SaveIniSettingsToDisk(m_iniPath.c_str());
+  }
+  Log(T("Language switched to English", "界面语言已切换为中文"));
 }
 
 void Editor::Shutdown() {
@@ -133,11 +218,12 @@ void Editor::BuildDefaultLayout(unsigned int dockId) {
   ImGuiID right = ImGui::DockBuilderSplitNode(main, ImGuiDir_Right, 0.34f, nullptr, &main);
   const ImGuiID bottom = ImGui::DockBuilderSplitNode(main, ImGuiDir_Down, 0.26f, nullptr, &main);
   const ImGuiID rightTop = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.52f, nullptr, &right);
-  ImGui::DockBuilderDockWindow("Hierarchy", left);
-  ImGui::DockBuilderDockWindow("Inspector", rightTop);
-  ImGui::DockBuilderDockWindow("Scene View", right);
-  ImGui::DockBuilderDockWindow("Game View", right);
-  ImGui::DockBuilderDockWindow("Console + Stats", bottom);
+  ImGui::DockBuilderDockWindow(T("Hierarchy###Hierarchy", "层级###Hierarchy"), left);
+  ImGui::DockBuilderDockWindow(T("Inspector###Inspector", "检查器###Inspector"), rightTop);
+  ImGui::DockBuilderDockWindow(T("Scene View###Scene View", "场景视图###Scene View"), right);
+  ImGui::DockBuilderDockWindow(T("Game View###Game View", "游戏视图###Game View"), right);
+  ImGui::DockBuilderDockWindow(T("Console + Stats###Console + Stats", "控制台 + 统计###Console + Stats"),
+                              bottom);
   ImGui::DockBuilderFinish(dockId);
 }
 
@@ -175,11 +261,19 @@ void Editor::SyncEditFields() {
 }
 
 void Editor::DrawHierarchy() {
-  if (!ImGui::Begin("Hierarchy", &m_showHierarchy)) {
+  if (!ImGui::Begin(T("Hierarchy###Hierarchy", "层级###Hierarchy"), &m_showHierarchy)) {
     ImGui::End();
     return;
   }
-  if (ImGui::Button("Instantiate Prefab")) {
+  // 语言切换（会话内即时生效；--lang=zh|en 可指定启动语言）。
+  ImGui::SetNextItemWidth(150.0f);
+  int language = static_cast<int>(m_language);
+  // 英文模式用的是内置字体，没有中文字形，选项文案随当前字体走。
+  const char* languageItems[] = {"English", T("Chinese", "中文")};
+  if (ImGui::Combo(T("Language", "语言"), &language, languageItems, 2)) {
+    SetLanguage(language == 1 ? Language::Chinese : Language::English);
+  }
+  if (ImGui::Button(T("Instantiate Prefab", "实例化预制体"))) {
     entt::entity source = m_selected;
     if (source == entt::null || m_world->EntityType(source) != "Mesh") source = FirstMesh(*m_world);
     if (source != entt::null) {
@@ -187,15 +281,15 @@ void Editor::DrawHierarchy() {
       if (copy != entt::null) {
         m_selected = copy;
         SyncEditFields();
-        Log("Prefab instantiated: " + m_world->EntityName(copy));
+        Log(std::string(T("Prefab instantiated: ", "已实例化预制体: ")) + m_world->EntityName(copy));
       }
     }
   }
   ImGui::SameLine();
-  if (ImGui::Button("Delete") && m_selected != entt::null) {
+  if (ImGui::Button(T("Delete", "删除")) && m_selected != entt::null) {
     const std::string name = m_world->EntityName(m_selected);
     if (m_world->DestroyEntity(m_selected)) {
-      Log("Deleted: " + name);
+      Log(std::string(T("Deleted: ", "已删除: ")) + name);
       m_selected = entt::null;
       m_editEntity = entt::null;
     }
@@ -203,8 +297,8 @@ void Editor::DrawHierarchy() {
   ImGui::Separator();
   // P2 编辑器增强：按名字/类型做大小写不敏感的过滤。
   ImGui::SetNextItemWidth(-1.0f);
-  ImGui::InputTextWithHint("##entity_filter", "filter name / type", m_hierarchyFilter,
-                           sizeof(m_hierarchyFilter));
+  ImGui::InputTextWithHint("##entity_filter", T("filter name / type", "按名称/类型过滤"),
+                           m_hierarchyFilter, sizeof(m_hierarchyFilter));
   std::size_t visible = 0;
   ImGui::BeginChild("##entity_list", ImVec2(0.0f, 0.0f), false);
   for (const entt::entity entity : m_world->Entities()) {
@@ -220,27 +314,30 @@ void Editor::DrawHierarchy() {
     }
   }
   ImGui::EndChild();
-  ImGui::TextDisabled("Entities: %zu  shown: %zu", m_world->Entities().size(), visible);
+  ImGui::TextDisabled(T("Entities: %zu  shown: %zu", "实体: %zu  显示: %zu"), m_world->Entities().size(),
+                      visible);
   ImGui::End();
 }
 
 void Editor::DrawInspector() {
-  if (!ImGui::Begin("Inspector", &m_showInspector)) {
+  if (!ImGui::Begin(T("Inspector###Inspector", "检查器###Inspector"), &m_showInspector)) {
     ImGui::End();
     return;
   }
   if (m_selected == entt::null) {
-    ImGui::TextDisabled("Select an entity in Hierarchy");
+    ImGui::TextDisabled(T("Select an entity in Hierarchy", "在层级面板中选择一个实体"));
   } else {
     if (m_editEntity != m_selected) SyncEditFields();
     ImGui::Text("%s  [%s]", m_world->EntityName(m_selected).c_str(),
                 m_world->EntityType(m_selected).c_str());
 
-    if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader(T("Transform", "变换"), ImGuiTreeNodeFlags_DefaultOpen)) {
       bool changed = false;
-      changed |= ImGui::DragFloat3("Position", &m_editPosition.x, 0.05f, -100.0f, 100.0f, "%.2f");
-      changed |= ImGui::DragFloat("Rotation Y", &m_editRotation, 0.5f, -360.0f, 360.0f, "%.1f");
-      changed |= ImGui::DragFloat3("Scale", &m_editScale.x, 0.02f, 0.01f, 20.0f, "%.2f");
+      changed |= ImGui::DragFloat3(T("Position##transform", "位置##transform"), &m_editPosition.x, 0.05f,
+                                   -100.0f, 100.0f, "%.2f");
+      changed |= ImGui::DragFloat(T("Rotation Y", "绕 Y 旋转"), &m_editRotation, 0.5f, -360.0f, 360.0f,
+                                  "%.1f");
+      changed |= ImGui::DragFloat3(T("Scale", "缩放"), &m_editScale.x, 0.02f, 0.01f, 20.0f, "%.2f");
       if (changed) {
         scene::Transform transform;
         transform.position = m_editPosition;
@@ -251,23 +348,26 @@ void Editor::DrawInspector() {
       scene::Transform transform;
       if (m_world->GetTransform(m_selected, &transform)) {
         const glm::mat4 matrix = transform.Matrix();
-        ImGui::Text("World translation: %.3f, %.3f, %.3f", static_cast<double>(matrix[3][0]),
-                    static_cast<double>(matrix[3][1]), static_cast<double>(matrix[3][2]));
+        ImGui::Text(T("World translation: %.3f, %.3f, %.3f", "世界坐标: %.3f, %.3f, %.3f"),
+                    static_cast<double>(matrix[3][0]), static_cast<double>(matrix[3][1]),
+                    static_cast<double>(matrix[3][2]));
       }
     }
 
     // P2 编辑器增强：世界空间 2D 的可见属性（旋转走 SpriteRenderer，而不是 Transform 的 Y 旋转）。
     scene::SpriteRenderer sprite;
     if (m_world->GetSprite(m_selected, &sprite) &&
-        ImGui::CollapsingHeader("Sprite", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::CollapsingHeader(T("Sprite", "精灵"), ImGuiTreeNodeFlags_DefaultOpen)) {
       bool changed = false;
-      changed |= ImGui::DragFloat2("Size", &sprite.size.x, 0.02f, 0.01f, 50.0f, "%.2f");
-      changed |= ImGui::DragFloat("Rotation", &sprite.rotationDeg, 0.5f, -360.0f, 360.0f, "%.1f");
-      changed |= ImGui::ColorEdit4("Tint", &sprite.tint.x);
-      changed |= ImGui::DragFloat2("UV Min", &sprite.uvMin.x, 0.005f, 0.0f, 1.0f, "%.3f");
-      changed |= ImGui::DragFloat2("UV Max", &sprite.uvMax.x, 0.005f, 0.0f, 1.0f, "%.3f");
+      changed |= ImGui::DragFloat2(T("Size##sprite", "尺寸##sprite"), &sprite.size.x, 0.02f, 0.01f, 50.0f,
+                                   "%.2f");
+      changed |= ImGui::DragFloat(T("Rotation##sprite", "旋转##sprite"), &sprite.rotationDeg, 0.5f, -360.0f,
+                                  360.0f, "%.1f");
+      changed |= ImGui::ColorEdit4(T("Tint", "着色"), &sprite.tint.x);
+      changed |= ImGui::DragFloat2(T("UV Min", "UV 最小值"), &sprite.uvMin.x, 0.005f, 0.0f, 1.0f, "%.3f");
+      changed |= ImGui::DragFloat2(T("UV Max", "UV 最大值"), &sprite.uvMax.x, 0.005f, 0.0f, 1.0f, "%.3f");
       int layer = static_cast<int>(sprite.layer);
-      if (ImGui::DragInt("Layer", &layer, 1, 0, 255)) {
+      if (ImGui::DragInt(T("Layer", "层"), &layer, 1, 0, 255)) {
         sprite.layer = static_cast<std::uint8_t>(layer);
         changed = true;
       }
@@ -280,27 +380,27 @@ void Editor::DrawInspector() {
   DrawPostFxSection();
 
   ImGui::Separator();
-  if (ImGui::Button("Save Scene")) {
+  if (ImGui::Button(T("Save Scene", "保存场景"))) {
     std::string error;
     if (m_world->Save(kEditorScenePath, &error)) {
-      Log(std::string("Scene saved: ") + kEditorScenePath);
+      Log(std::string(T("Scene saved: ", "场景已保存: ")) + kEditorScenePath);
     } else {
-      Log("Save failed: " + error);
+      Log(std::string(T("Save failed: ", "保存失败: ")) + error);
     }
   }
   ImGui::SameLine();
-  if (ImGui::Button("Load Scene")) {
+  if (ImGui::Button(T("Load Scene", "加载场景"))) {
     if (std::filesystem::exists(kEditorScenePath)) {
       if (m_world->Load(kEditorScenePath, *m_rhi, *m_renderer)) {
         m_selected = entt::null;
         m_editEntity = entt::null;
         SyncCameraFields();
-        Log(std::string("Scene loaded: ") + kEditorScenePath);
+        Log(std::string(T("Scene loaded: ", "场景已加载: ")) + kEditorScenePath);
       } else {
-        Log("Load failed");
+        Log(T("Load failed", "加载失败"));
       }
     } else {
-      Log("No saved scene yet");
+      Log(T("No saved scene yet", "尚无保存的场景"));
     }
   }
   ImGui::End();
@@ -328,20 +428,20 @@ void Editor::ApplyCameraFields() {
 }
 
 void Editor::DrawCameraSection() {
-  if (!ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen)) return;
+  if (!ImGui::CollapsingHeader(T("Camera", "相机"), ImGuiTreeNodeFlags_DefaultOpen)) return;
   SyncCameraFields();
   bool changed = false;
-  changed |= ImGui::DragFloat3("Eye", &m_editEye.x, 0.05f, -200.0f, 200.0f, "%.2f");
-  changed |= ImGui::DragFloat("Yaw", &m_editYaw, 0.5f, -360.0f, 360.0f, "%.1f");
-  changed |= ImGui::DragFloat("Pitch", &m_editPitch, 0.5f, -89.0f, 89.0f, "%.1f");
-  changed |= ImGui::DragFloat("FOV Y", &m_editFovY, 0.2f, 10.0f, 120.0f, "%.1f");
-  changed |= ImGui::DragFloat("Near", &m_editNear, 0.005f, 0.01f, 10.0f, "%.3f");
-  changed |= ImGui::DragFloat("Far", &m_editFar, 1.0f, 1.0f, 5000.0f, "%.1f");
+  changed |= ImGui::DragFloat3(T("Eye", "眼位"), &m_editEye.x, 0.05f, -200.0f, 200.0f, "%.2f");
+  changed |= ImGui::DragFloat(T("Yaw", "偏航"), &m_editYaw, 0.5f, -360.0f, 360.0f, "%.1f");
+  changed |= ImGui::DragFloat(T("Pitch", "俯仰"), &m_editPitch, 0.5f, -89.0f, 89.0f, "%.1f");
+  changed |= ImGui::DragFloat(T("FOV Y", "垂直视角"), &m_editFovY, 0.2f, 10.0f, 120.0f, "%.1f");
+  changed |= ImGui::DragFloat(T("Near", "近裁剪面"), &m_editNear, 0.005f, 0.01f, 10.0f, "%.3f");
+  changed |= ImGui::DragFloat(T("Far", "远裁剪面"), &m_editFar, 1.0f, 1.0f, 5000.0f, "%.1f");
   if (changed) {
     if (m_editFar <= m_editNear + 0.01f) m_editFar = m_editNear + 0.01f;
     ApplyCameraFields();
   }
-  if (ImGui::Button("Reset Camera")) {
+  if (ImGui::Button(T("Reset Camera", "重置相机"))) {
     m_editEye = m_homeEye;
     m_editYaw = m_homeYaw;
     m_editPitch = m_homePitch;
@@ -349,51 +449,54 @@ void Editor::DrawCameraSection() {
     m_editNear = m_homeNear;
     m_editFar = m_homeFar;
     ApplyCameraFields();
-    Log("Camera reset to load-time state");
+    Log(T("Camera reset to load-time state", "相机已重置为加载时状态"));
   }
   ImGui::SameLine();
-  ImGui::TextDisabled("aspect %.3f", static_cast<double>(AspectOf(m_world->Camera())));
+  ImGui::TextDisabled(T("aspect %.3f", "宽高比 %.3f"), static_cast<double>(AspectOf(m_world->Camera())));
 }
 
 void Editor::DrawLightingSection() {
-  if (!ImGui::CollapsingHeader("Lighting", ImGuiTreeNodeFlags_DefaultOpen)) return;
+  if (!ImGui::CollapsingHeader(T("Lighting", "光照"), ImGuiTreeNodeFlags_DefaultOpen)) return;
   render::Lighting& lighting = m_world->MutableLights();
-  ImGui::DragFloat("Ambient", &lighting.ambient, 0.005f, 0.0f, 2.0f, "%.3f");
+  ImGui::DragFloat(T("Ambient", "环境光"), &lighting.ambient, 0.005f, 0.0f, 2.0f, "%.3f");
   int count = static_cast<int>(lighting.count);
-  if (ImGui::SliderInt("Lights", &count, 0, 3)) {
+  if (ImGui::SliderInt(T("Lights", "灯光数量"), &count, 0, 3)) {
     lighting.count = static_cast<std::uint32_t>(count < 0 ? 0 : count);
   }
   for (std::uint32_t i = 0; i < lighting.count && i < 3; ++i) {
     ImGui::PushID(static_cast<int>(i));
-    ImGui::Text("Light %u", i);
-    ImGui::DragFloat3("Direction", &lighting.lights[i].direction.x, 0.02f, -1.0f, 1.0f, "%.2f");
-    ImGui::ColorEdit3("Color", &lighting.lights[i].color.x);
-    ImGui::DragFloat("Intensity", &lighting.lights[i].intensity, 0.02f, 0.0f, 8.0f, "%.2f");
+    ImGui::Text(T("Light %u", "灯光 %u"), i);
+    ImGui::DragFloat3(T("Direction", "方向"), &lighting.lights[i].direction.x, 0.02f, -1.0f, 1.0f, "%.2f");
+    ImGui::ColorEdit3(T("Color", "颜色"), &lighting.lights[i].color.x);
+    ImGui::DragFloat(T("Intensity", "强度"), &lighting.lights[i].intensity, 0.02f, 0.0f, 8.0f, "%.2f");
     ImGui::PopID();
   }
 }
 
 void Editor::DrawPostFxSection() {
-  if (!ImGui::CollapsingHeader("Post FX", ImGuiTreeNodeFlags_DefaultOpen)) return;
+  if (!ImGui::CollapsingHeader(T("Post FX", "后处理"), ImGuiTreeNodeFlags_DefaultOpen)) return;
   if (m_postProcess == nullptr) {
-    ImGui::TextDisabled("Post FX disabled (--post=off)");
+    ImGui::TextDisabled(T("Post FX disabled (--post=off)", "后处理已关闭（--post=off）"));
     return;
   }
   render::PostProcessParams params = m_postProcess->Params();
   bool changed = false;
-  changed |= ImGui::DragFloat("Bloom Threshold", &params.bloomThreshold, 0.01f, 0.0f, 4.0f, "%.2f");
-  changed |= ImGui::DragFloat("Bloom Intensity", &params.bloomIntensity, 0.01f, 0.0f, 4.0f, "%.2f");
-  changed |= ImGui::DragFloat("Exposure", &params.exposure, 0.01f, 0.05f, 8.0f, "%.2f");
+  changed |= ImGui::DragFloat(T("Bloom Threshold", "泛光阈值"), &params.bloomThreshold, 0.01f, 0.0f, 4.0f,
+                              "%.2f");
+  changed |= ImGui::DragFloat(T("Bloom Intensity", "泛光强度"), &params.bloomIntensity, 0.01f, 0.0f, 4.0f,
+                              "%.2f");
+  changed |= ImGui::DragFloat(T("Exposure", "曝光"), &params.exposure, 0.01f, 0.05f, 8.0f, "%.2f");
   changed |= ImGui::Checkbox("FXAA", &params.fxaa);
   if (changed) m_postProcess->SetParams(params);
-  if (ImGui::Button("Reset Post FX")) {
+  if (ImGui::Button(T("Reset Post FX", "重置后处理"))) {
     m_postProcess->SetParams(render::PostProcessParams{});
-    Log("Post FX reset to defaults");
+    Log(T("Post FX reset to defaults", "后处理参数已重置"));
   }
 }
 
 void Editor::DrawSceneView() {
-  if (!ImGui::Begin("Scene View", &m_showSceneView, ImGuiWindowFlags_NoScrollbar)) {
+  if (!ImGui::Begin(T("Scene View###Scene View", "场景视图###Scene View"), &m_showSceneView,
+                    ImGuiWindowFlags_NoScrollbar)) {
     ImGui::End();
     return;
   }
@@ -447,14 +550,15 @@ void Editor::DrawSceneView() {
 }
 
 void Editor::DrawGameView() {
-  if (!ImGui::Begin("Game View", &m_showGameView)) {
+  if (!ImGui::Begin(T("Game View###Game View", "游戏视图###Game View"), &m_showGameView)) {
     ImGui::End();
     return;
   }
   const ImGuiIO& io = ImGui::GetIO();
-  ImGui::Text("Game View");
-  ImGui::TextDisabled("Main window renders the scene; size %.0fx%.0f", static_cast<double>(io.DisplaySize.x),
-                      static_cast<double>(io.DisplaySize.y));
+  ImGui::Text(T("Game View", "游戏视图"));
+  ImGui::TextDisabled(T("Main window renders the scene; size %.0fx%.0f",
+                        "主窗口渲染场景；尺寸 %.0fx%.0f"),
+                      static_cast<double>(io.DisplaySize.x), static_cast<double>(io.DisplaySize.y));
   ImGui::Separator();
   ImGui::Text("draws=%u  passes=%u  pipes=%u", m_stats.draws, m_stats.passes, m_stats.pipelineSwitches);
   ImGui::Text("verts=%llu  items=%u", static_cast<unsigned long long>(m_stats.vertices), m_stats.queueItems);
@@ -463,7 +567,7 @@ void Editor::DrawGameView() {
 }
 
 void Editor::DrawConsole() {
-  if (!ImGui::Begin("Console + Stats", &m_showConsole)) {
+  if (!ImGui::Begin(T("Console + Stats###Console + Stats", "控制台 + 统计###Console + Stats"), &m_showConsole)) {
     ImGui::End();
     return;
   }

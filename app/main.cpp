@@ -42,6 +42,8 @@ struct Options {
   float bloomThreshold = 0.9f;
   float bloomIntensity = 0.6f;
   bool fxaa = true;
+  // 编辑器界面语言。
+  std::string lang = "en";
 };
 
 bool ParseU32(const char* text, std::uint32_t* out) {
@@ -128,6 +130,13 @@ bool ParseArgs(int argc, char** argv, Options* opt) {
         std::fprintf(stderr, "stratum: --views expects 1|2\n");
         return false;
       }
+    } else if (arg.rfind("--lang=", 0) == 0) {
+      const std::string value = arg.substr(7);
+      if (value != "en" && value != "zh") {
+        std::fprintf(stderr, "stratum: --lang expects en|zh\n");
+        return false;
+      }
+      opt->lang = value;
     } else if (arg.rfind("--exposure=", 0) == 0) {
       if (!ParseFloat(arg.c_str() + 11, &opt->exposure) || opt->exposure <= 0.0f) {
         std::fprintf(stderr, "stratum: --exposure expects a positive float\n");
@@ -249,7 +258,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr,
                  "usage: stratum_app [--backend=gl|null|vulkan] [--scene=<path>] [--frames=<n>] "
                  "[--width=<n>] [--height=<n>] [--capture=<png>] [--post=on|off] [--editor=on|off] "
-                 "[--debug=on|off] [--views=1|2] [--exposure=<f>] [--bloom-threshold=<f>] "
+                 "[--debug=on|off] [--views=1|2] [--lang=en|zh] [--exposure=<f>] [--bloom-threshold=<f>] "
                  "[--bloom-intensity=<f>] [--fxaa=on|off]\n");
     return 2;
   }
@@ -378,12 +387,17 @@ int main(int argc, char** argv) {
   std::unique_ptr<stratum::editor::Editor> editorUi;
   if (kind == stratum::rhi::BackendKind::OpenGL && opt.editor) {
     editorUi = std::make_unique<stratum::editor::Editor>();
-    if (!editorUi->Initialize(window.NativeHandle(), world, renderer, *rhi, "build/imgui.ini")) {
+    const stratum::editor::Language language = opt.lang == "zh" ? stratum::editor::Language::Chinese
+                                                               : stratum::editor::Language::English;
+    if (!editorUi->Initialize(window.NativeHandle(), world, renderer, *rhi, "build/imgui.ini", language)) {
       std::fprintf(stderr, "stratum: 编辑器初始化失败\n");
       return 2;
     }
     window.SetCursorCaptured(false);
     editorUi->SetPostProcess(postProcess.get());
+    if (opt.lang == "zh" && !editorUi->HasChineseFont()) {
+      std::fprintf(stderr, "stratum: 中文界面不可用（未找到 CJK 字体），已回退英文\n");
+    }
   }
 
   stratum::rhi::RenderPassDesc pass;

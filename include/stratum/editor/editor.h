@@ -19,12 +19,17 @@ namespace stratum::scene {
 class World;
 }
 
+struct ImFont;
+
 namespace stratum::editor {
+
+// 界面语言：英文为默认（与 P1/P2 截图一致），中文需要可用的 CJK 字体。
+enum class Language { English = 0, Chinese = 1 };
 
 class Editor {
  public:
   bool Initialize(void* nativeWindow, scene::World& world, render::Renderer& renderer, rhi::IRHI& rhi,
-                  const std::string& iniPath);
+                  const std::string& iniPath, Language language = Language::English);
   void Shutdown();
 
   void BeginFrame();
@@ -37,6 +42,10 @@ class Editor {
   void Log(const std::string& message);
   // P2 后处理增强：nullptr 表示 --post=off，Post FX 面板只显示提示。
   void SetPostProcess(render::PostProcess* postProcess) { m_postProcess = postProcess; }
+  // 界面语言：可在运行时切换（面板内下拉框），也可由 --lang=zh|en 指定。
+  void SetLanguage(Language language);
+  Language CurrentLanguage() const { return m_language; }
+  bool HasChineseFont() const { return m_fontCjk != nullptr; }
 
  private:
   void BuildDefaultLayout(unsigned int dockId);
@@ -52,6 +61,11 @@ class Editor {
   void DrawPostFxSection();
   void SyncCameraFields();
   void ApplyCameraFields();
+  // 文案查表：language == Chinese 时取中文，否则取英文。
+  const char* T(const char* english, const char* chinese) const {
+    return m_language == Language::Chinese ? chinese : english;
+  }
+  void ApplyLanguage();
 
   scene::World* m_world = nullptr;
   render::Renderer* m_renderer = nullptr;
@@ -82,6 +96,13 @@ class Editor {
   char m_hierarchyFilter[64] = {};
 
   std::string m_iniPath = "build/imgui.ini";
+  std::string m_iniBasePath = "build/imgui.ini";
+  // io.IniFilename 指向这里：切换语言时重新赋值并刷新指针，避免悬空。
+  std::string m_iniActive;
+  Language m_language = Language::English;
+  ImFont* m_fontDefault = nullptr;
+  ImFont* m_fontCjk = nullptr;
+  std::string m_cjkFontPath;
   std::vector<std::string> m_log;
   rhi::Stats m_stats{};
   double m_sortMicros = 0.0;
