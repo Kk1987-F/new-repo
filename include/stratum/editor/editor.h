@@ -2,6 +2,7 @@
 // P1 编辑器：ImGui docking 五面板（Hierarchy / Inspector / Scene View / Game View / Console+Stats）。
 // 公共头不出现 GLFW/GL 类型；后端初始化封装在 editor.cpp。
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,7 @@
 
 #include "stratum/rhi/irhi.h"
 #include "stratum/rhi/types.h"
+#include "stratum/scene/world.h"
 
 namespace stratum::render {
 class Renderer;
@@ -46,9 +48,18 @@ class Editor {
   void SetLanguage(Language language);
   Language CurrentLanguage() const { return m_language; }
   bool HasChineseFont() const { return m_fontCjk != nullptr; }
+  // 菜单栏「退出」请求，由主循环消费。
+  bool WantsExit() const { return m_requestExit; }
+  void Undo();
+  void Redo();
+  bool CanUndo() const { return !m_undoStack.empty(); }
+  bool CanRedo() const { return !m_redoStack.empty(); }
 
  private:
   void BuildDefaultLayout(unsigned int dockId);
+  void DrawMenuBar();
+  void DrawStatusBar();
+  void HandleShortcuts();
   void DrawHierarchy();
   void DrawInspector();
   void DrawSceneView();
@@ -67,6 +78,47 @@ class Editor {
   }
   void ApplyLanguage();
 
+  // —— 编辑器增强：撤销/重做、多选、剪贴板 ——
+  struct EditCommand {
+    std::string label;
+    std::function<void()> undo;
+    std::function<void()> redo;
+  };
+  struct CameraSnapshot {
+    glm::vec3 eye{0.0f};
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    float fovY = 55.0f;
+    float nearZ = 0.1f;
+    float farZ = 100.0f;
+  };
+  enum class ValueTarget { None, Transform, Sprite, Camera, Lighting };
+  // 实体完整快照（撤销删除/复制粘贴用）：mesh 走 gltf+Transform，sprite 走显式描述。
+  struct EntitySnapshot {
+    bool isMesh = false;
+    std::string name;
+    scene::MeshInstanceDesc mesh;
+    scene::SpriteInstanceDesc sprite;
+  };
+
+  void PushCommand(const std::string& label, std::function<void()> undo, std::function<void()> redo);
+  void TrackValueEdit(ValueTarget target);
+  void CaptureValueSnapshot(ValueTarget target);
+  void CommitValueEdit(ValueTarget target);
+  void ApplyCameraSnapshot(const CameraSnapshot& snapshot);
+  CameraSnapshot CurrentCameraSnapshot() const;
+
+  void SelectEntity(entt::entity entity, bool additive);
+  bool IsSelected(entt::entity entity) const;
+  EntitySnapshot CaptureEntity(entt::entity entity) const;
+  entt::entity RespawnEntity(const EntitySnapshot& snapshot);
+  void SaveScene();
+  void LoadScene();
+  void CopySelection();
+  void PasteClipboard();
+  void DuplicateSelection();
+  void DeleteSelection();
+
   scene::World* m_world = nullptr;
   render::Renderer* m_renderer = nullptr;
   rhi::IRHI* m_rhi = nullptr;
@@ -77,6 +129,22 @@ class Editor {
   glm::vec3 m_editPosition{0.0f};
   glm::vec3 m_editScale{1.0f};
   float m_editRotation = 0.0f;
+
+  // 多选（m_selected = 主选中 = 最后选中项）。
+  std::vector<entt::entity> m_selection;
+  // 撤销/重做栈（快照式命令，上限 64）。
+  std::vector<EditCommand> m_undoStack;
+  std::vector<EditCommand> m_redoStack;
+  // 值编辑会话：拖拽开始时记录旧值，松手时提交命令。
+  ValueTarget m_valueTarget = ValueTarget::None;
+  scene::Transform m_snapTransform{};
+  scene::SpriteRenderer m_snapSprite{};
+  CameraSnapshot m_snapCamera{};
+  render::Lighting m_snapLighting{};
+  // 剪贴板（跨场景复制粘贴）。
+  std::vector<EntitySnapshot> m_clipboard;
+  bool m_requestExit = false;
+  bool m_showAbout = false;
 
   // 相机编辑缓存（与 Camera3D 每帧同步；Camera3D 只有 Configure/Move/Rotate 写入接口）。
   glm::vec3 m_editEye{0.0f};

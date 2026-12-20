@@ -429,6 +429,7 @@ int main(int argc, char** argv) {
   float accumulator = 0.0f;
 
   while (opt.frames == 0 || frame < opt.frames) {
+    if (editorUi && editorUi->WantsExit()) break;
     float dt = kFixedDt;
     if (window.Valid()) {
       if (!window.Poll()) break;

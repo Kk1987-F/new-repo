@@ -233,6 +233,9 @@ void Editor::Draw(const rhi::Stats& lastStats, double sortMicros, float fps) {
   m_sortMicros = sortMicros;
   m_fps = fps;
 
+  DrawMenuBar();
+  HandleShortcuts();
+
   const ImGuiID dockId =
       ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
   if (!m_layoutBuilt) {
@@ -246,6 +249,366 @@ void Editor::Draw(const rhi::Stats& lastStats, double sortMicros, float fps) {
   DrawSceneView();
   DrawGameView();
   DrawConsole();
+  DrawStatusBar();
+
+  if (m_showAbout) {
+    ImGui::Begin(T("About###About", "关于###About"), &m_showAbout, ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::Text("stratum-engine  P2");
+    ImGui::TextDisabled("%s", T("GL / Vulkan renderer + ImGui editor", "GL / Vulkan 双后端渲染 + ImGui 编辑器"));
+    ImGui::Separator();
+    ImGui::Text("Ctrl+Z / Ctrl+Y   %s", T("Undo / Redo", "撤销 / 重做"));
+    ImGui::Text("Ctrl+C / V / D    %s", T("Copy / Paste / Duplicate", "复制 / 粘贴 / 克隆"));
+    ImGui::Text("Ctrl+S / Ctrl+O   %s", T("Save / Load scene", "保存 / 加载场景"));
+    ImGui::Text("Delete            %s", T("Delete selection", "删除选中"));
+    ImGui::Text("Ctrl+Click        %s", T("Multi-select", "多选"));
+    ImGui::End();
+  }
+}
+
+// ==================== 编辑器增强：命令栈 / 多选 / 剪贴板 ====================
+
+void Editor::PushCommand(const std::string& label, std::function<void()> undo,
+                         std::function<void()> redo) {
+  m_undoStack.push_back(EditCommand{label, std::move(undo), std::move(redo)});
+  if (m_undoStack.size() > 64) m_undoStack.erase(m_undoStack.begin());
+  m_redoStack.clear();
+}
+
+void Editor::Undo() {
+  if (m_undoStack.empty()) return;
+  EditCommand command = std::move(m_undoStack.back());
+  m_undoStack.pop_back();
+  if (command.undo) command.undo();
+  Log(std::string(T("Undo: ", "撤销: ")) + command.label);
+  m_redoStack.push_back(std::move(command));
+  m_editEntity = entt::null;
+  SyncEditFields();
+  SyncCameraFields();
+}
+
+void Editor::Redo() {
+  if (m_redoStack.empty()) return;
+  EditCommand command = std::move(m_redoStack.back());
+  m_redoStack.pop_back();
+  if (command.redo) command.redo();
+  Log(std::string(T("Redo: ", "重做: ")) + command.label);
+  m_undoStack.push_back(std::move(command));
+  m_editEntity = entt::null;
+  SyncEditFields();
+  SyncCameraFields();
+}
+
+void Editor::TrackValueEdit(ValueTarget target) {
+  if (ImGui::IsItemActivated()) {
+    m_valueTarget = target;
+    CaptureValueSnapshot(target);
+  }
+  if (ImGui::IsItemDeactivatedAfterEdit() && m_valueTarget == target) {
+    CommitValueEdit(target);
+    m_valueTarget = ValueTarget::None;
+  }
+}
+
+void Editor::CaptureValueSnapshot(ValueTarget target) {
+  switch (target) {
+    case ValueTarget::Transform: m_world->GetTransform(m_selected, &m_snapTransform); break;
+    case ValueTarget::Sprite: m_world->GetSprite(m_selected, &m_snapSprite); break;
+    case ValueTarget::Camera: m_snapCamera = CurrentCameraSnapshot(); break;
+    case ValueTarget::Lighting: m_snapLighting = m_world->Lights(); break;
+    default: break;
+  }
+}
+
+void Editor::CommitValueEdit(ValueTarget target) {
+  const entt::entity entity = m_selected;
+  switch (target) {
+    case ValueTarget::Transform: {
+      scene::Transform now;
+      if (entity == entt::null || !m_world->GetTransform(entity, &now)) break;
+      const scene::Transform old = m_snapTransform;
+      if (old.position == now.position && old.scale == now.scale && old.rotationYDeg == now.rotationYDeg) break;
+      PushCommand(T("Edit Transform", "编辑变换"), [this, entity, old] { m_world->SetTransform(entity, old); },
+                  [this, entity, now] { m_world->SetTransform(entity, now); });
+      break;
+    }
+    case ValueTarget::Sprite: {
+      scene::SpriteRenderer now;
+      if (entity == entt::null || !m_world->GetSprite(entity, &now)) break;
+      const scene::SpriteRenderer old = m_snapSprite;
+      PushCommand(T("Edit Sprite", "编辑精灵"), [this, entity, old] { m_world->SetSprite(entity, old); },
+                  [this, entity, now] { m_world->SetSprite(entity, now); });
+      break;
+    }
+    case ValueTarget::Camera: {
+      const CameraSnapshot now = CurrentCameraSnapshot();
+      const CameraSnapshot old = m_snapCamera;
+      PushCommand(T("Edit Camera", "编辑相机"), [this, old] { ApplyCameraSnapshot(old); },
+                  [this, now] { ApplyCameraSnapshot(now); });
+      break;
+    }
+    case ValueTarget::Lighting: {
+      const render::Lighting now = m_world->Lights();
+      const render::Lighting old = m_snapLighting;
+      PushCommand(T("Edit Lighting", "编辑光照"), [this, old] { m_world->MutableLights() = old; },
+                  [this, now] { m_world->MutableLights() = now; });
+      break;
+    }
+    default: break;
+  }
+}
+
+Editor::CameraSnapshot Editor::CurrentCameraSnapshot() const {
+  CameraSnapshot snapshot;
+  snapshot.eye = m_editEye;
+  snapshot.yaw = m_editYaw;
+  snapshot.pitch = m_editPitch;
+  snapshot.fovY = m_editFovY;
+  snapshot.nearZ = m_editNear;
+  snapshot.farZ = m_editFar;
+  return snapshot;
+}
+
+void Editor::ApplyCameraSnapshot(const CameraSnapshot& snapshot) {
+  m_editEye = snapshot.eye;
+  m_editYaw = snapshot.yaw;
+  m_editPitch = snapshot.pitch;
+  m_editFovY = snapshot.fovY;
+  m_editNear = snapshot.nearZ;
+  m_editFar = snapshot.farZ;
+  ApplyCameraFields();
+}
+
+void Editor::SelectEntity(entt::entity entity, bool additive) {
+  if (!additive) {
+    m_selection.clear();
+    m_selection.push_back(entity);
+  } else {
+    const auto it = std::find(m_selection.begin(), m_selection.end(), entity);
+    if (it != m_selection.end()) {
+      m_selection.erase(it);
+    } else {
+      m_selection.push_back(entity);
+    }
+  }
+  m_selected = m_selection.empty() ? entt::null : m_selection.back();
+  SyncEditFields();
+}
+
+bool Editor::IsSelected(entt::entity entity) const {
+  return std::find(m_selection.begin(), m_selection.end(), entity) != m_selection.end();
+}
+
+Editor::EntitySnapshot Editor::CaptureEntity(entt::entity entity) const {
+  EntitySnapshot snapshot;
+  snapshot.name = m_world->EntityName(entity);
+  scene::Transform transform;
+  if (!m_world->GetTransform(entity, &transform)) return snapshot;
+  scene::SpriteRenderer sprite;
+  if (m_world->GetSprite(entity, &sprite)) {
+    snapshot.isMesh = false;
+    snapshot.sprite.name = snapshot.name;
+    snapshot.sprite.position = transform.position;
+    snapshot.sprite.size = sprite.size;
+    snapshot.sprite.rotationDeg = sprite.rotationDeg;
+    snapshot.sprite.tint = sprite.tint;
+    snapshot.sprite.uvMin = sprite.uvMin;
+    snapshot.sprite.uvMax = sprite.uvMax;
+    snapshot.sprite.layer = sprite.layer;
+  } else {
+    snapshot.isMesh = true;
+    m_world->GetMesh(entity, &snapshot.mesh);
+  }
+  return snapshot;
+}
+
+entt::entity Editor::RespawnEntity(const EntitySnapshot& snapshot) {
+  if (snapshot.isMesh) return m_world->SpawnMesh(snapshot.mesh, snapshot.name, *m_renderer);
+  return m_world->SpawnSprite(snapshot.sprite);
+}
+
+void Editor::SaveScene() {
+  std::string error;
+  if (m_world->Save(kEditorScenePath, &error)) {
+    Log(std::string(T("Scene saved: ", "场景已保存: ")) + kEditorScenePath);
+  } else {
+    Log(std::string(T("Save failed: ", "保存失败: ")) + error);
+  }
+}
+
+void Editor::LoadScene() {
+  if (!std::filesystem::exists(kEditorScenePath)) {
+    Log(T("No saved scene yet", "尚无保存的场景"));
+    return;
+  }
+  if (m_world->Load(kEditorScenePath, *m_rhi, *m_renderer)) {
+    m_selected = entt::null;
+    m_selection.clear();
+    m_editEntity = entt::null;
+    m_undoStack.clear();
+    m_redoStack.clear();
+    SyncCameraFields();
+    Log(std::string(T("Scene loaded: ", "场景已加载: ")) + kEditorScenePath);
+  } else {
+    Log(T("Load failed", "加载失败"));
+  }
+}
+
+void Editor::CopySelection() {
+  m_clipboard.clear();
+  for (const entt::entity entity : m_selection) m_clipboard.push_back(CaptureEntity(entity));
+  if (!m_clipboard.empty()) {
+    Log(T("Copied selection", "已复制选中实体"));
+  }
+}
+
+void Editor::PasteClipboard() {
+  if (m_clipboard.empty()) return;
+  std::vector<EntitySnapshot> entries = m_clipboard;
+  // 粘贴位置略偏移，避免与原实体完全重叠。
+  for (EntitySnapshot& entry : entries) {
+    if (entry.isMesh) {
+      entry.mesh.position.x += 0.5f;
+    } else {
+      entry.sprite.position.x += 0.5f;
+    }
+  }
+  const auto spawnAll = [this, entries]() {
+    m_selection.clear();
+    for (const EntitySnapshot& entry : entries) {
+      const entt::entity entity = RespawnEntity(entry);
+      if (entity != entt::null) m_selection.push_back(entity);
+    }
+    m_selected = m_selection.empty() ? entt::null : m_selection.back();
+    SyncEditFields();
+  };
+  const auto destroyAll = [this]() {
+    for (const entt::entity entity : m_selection) m_world->DestroyEntity(entity);
+    m_selection.clear();
+    m_selected = entt::null;
+    m_editEntity = entt::null;
+  };
+  spawnAll();
+  PushCommand(T("Paste", "粘贴"), destroyAll, spawnAll);
+}
+
+void Editor::DuplicateSelection() {
+  if (m_selection.empty()) return;
+  std::vector<EntitySnapshot> sources;
+  for (const entt::entity entity : m_selection) sources.push_back(CaptureEntity(entity));
+  const auto spawnAll = [this, sources]() {
+    m_selection.clear();
+    for (const EntitySnapshot& source : sources) {
+      const entt::entity entity = RespawnEntity(source);
+      if (entity != entt::null) m_selection.push_back(entity);
+    }
+    m_selected = m_selection.empty() ? entt::null : m_selection.back();
+    SyncEditFields();
+  };
+  const auto destroyAll = [this]() {
+    for (const entt::entity entity : m_selection) m_world->DestroyEntity(entity);
+    m_selection.clear();
+    m_selected = entt::null;
+    m_editEntity = entt::null;
+  };
+  spawnAll();
+  PushCommand(T("Duplicate", "克隆"), destroyAll, spawnAll);
+}
+
+void Editor::DeleteSelection() {
+  if (m_selection.empty()) return;
+  std::vector<EntitySnapshot> snapshots;
+  for (const entt::entity entity : m_selection) snapshots.push_back(CaptureEntity(entity));
+  const auto respawnAll = [this, snapshots]() {
+    m_selection.clear();
+    for (const EntitySnapshot& snapshot : snapshots) {
+      const entt::entity entity = RespawnEntity(snapshot);
+      if (entity != entt::null) m_selection.push_back(entity);
+    }
+    m_selected = m_selection.empty() ? entt::null : m_selection.back();
+    SyncEditFields();
+  };
+  const auto destroyAll = [this]() {
+    for (const entt::entity entity : m_selection) m_world->DestroyEntity(entity);
+    m_selection.clear();
+    m_selected = entt::null;
+    m_editEntity = entt::null;
+  };
+  destroyAll();
+  PushCommand(T("Delete", "删除"), respawnAll, destroyAll);
+}
+
+void Editor::HandleShortcuts() {
+  const ImGuiIO& io = ImGui::GetIO();
+  if (io.WantTextInput) return;
+  if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) Undo();
+  if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) Redo();
+  if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) SaveScene();
+  if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) LoadScene();
+  if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) CopySelection();
+  if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) PasteClipboard();
+  if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) DuplicateSelection();
+  if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) DeleteSelection();
+}
+
+void Editor::DrawMenuBar() {
+  if (!ImGui::BeginMainMenuBar()) return;
+  if (ImGui::BeginMenu(T("File", "文件"))) {
+    if (ImGui::MenuItem(T("Save Scene", "保存场景"), "Ctrl+S")) SaveScene();
+    if (ImGui::MenuItem(T("Load Scene", "加载场景"), "Ctrl+O")) LoadScene();
+    ImGui::Separator();
+    if (ImGui::MenuItem(T("Exit", "退出"), "Esc")) m_requestExit = true;
+    ImGui::EndMenu();
+  }
+  if (ImGui::BeginMenu(T("Edit", "编辑"))) {
+    if (ImGui::MenuItem(T("Undo", "撤销"), "Ctrl+Z", false, CanUndo())) Undo();
+    if (ImGui::MenuItem(T("Redo", "重做"), "Ctrl+Y", false, CanRedo())) Redo();
+    ImGui::Separator();
+    if (ImGui::MenuItem(T("Copy", "复制"), "Ctrl+C", false, !m_selection.empty())) CopySelection();
+    if (ImGui::MenuItem(T("Paste", "粘贴"), "Ctrl+V", false, !m_clipboard.empty())) PasteClipboard();
+    if (ImGui::MenuItem(T("Duplicate", "克隆"), "Ctrl+D", false, !m_selection.empty())) DuplicateSelection();
+    if (ImGui::MenuItem(T("Delete", "删除"), "Del", false, !m_selection.empty())) DeleteSelection();
+    ImGui::EndMenu();
+  }
+  if (ImGui::BeginMenu(T("View", "视图"))) {
+    ImGui::MenuItem(T("Hierarchy", "层级"), nullptr, &m_showHierarchy);
+    ImGui::MenuItem(T("Inspector", "检查器"), nullptr, &m_showInspector);
+    ImGui::MenuItem(T("Scene View", "场景视图"), nullptr, &m_showSceneView);
+    ImGui::MenuItem(T("Game View", "游戏视图"), nullptr, &m_showGameView);
+    ImGui::MenuItem(T("Console + Stats", "控制台 + 统计"), nullptr, &m_showConsole);
+    ImGui::Separator();
+    if (ImGui::MenuItem(T("Reset Layout", "重置布局"))) {
+      m_needDefaultLayout = true;
+      m_layoutBuilt = false;
+    }
+    ImGui::EndMenu();
+  }
+  if (ImGui::BeginMenu(T("Help", "帮助"))) {
+    if (ImGui::MenuItem(T("About", "关于"))) m_showAbout = true;
+    ImGui::EndMenu();
+  }
+  ImGui::EndMainMenuBar();
+}
+
+void Editor::DrawStatusBar() {
+  const ImGuiWindowFlags flags =
+      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar;
+  if (!ImGui::BeginViewportSideBar("##MainStatusBar", ImGui::GetMainViewport(), ImGuiDir_Down,
+                                   ImGui::GetFrameHeight(), flags)) {
+    return;
+  }
+  if (ImGui::BeginMenuBar()) {
+    ImGui::Text(T("Entities: %zu", "实体: %zu"), m_world->EntityCount());
+    ImGui::Separator();
+    ImGui::Text(T("Selected: %zu", "选中: %zu"), m_selection.size());
+    ImGui::Separator();
+    ImGui::Text("draws=%u  fps=%.1f", m_stats.draws, static_cast<double>(m_fps));
+    if (CanUndo()) {
+      ImGui::Separator();
+      ImGui::TextDisabled("%s", m_undoStack.back().label.c_str());
+    }
+    ImGui::EndMenuBar();
+  }
+  ImGui::End();
 }
 
 void Editor::SyncEditFields() {
@@ -274,26 +637,16 @@ void Editor::DrawHierarchy() {
     SetLanguage(language == 1 ? Language::Chinese : Language::English);
   }
   if (ImGui::Button(T("Instantiate Prefab", "实例化预制体"))) {
-    entt::entity source = m_selected;
-    if (source == entt::null || m_world->EntityType(source) != "Mesh") source = FirstMesh(*m_world);
-    if (source != entt::null) {
-      const entt::entity copy = m_world->DuplicateEntity(source);
-      if (copy != entt::null) {
-        m_selected = copy;
-        SyncEditFields();
-        Log(std::string(T("Prefab instantiated: ", "已实例化预制体: ")) + m_world->EntityName(copy));
-      }
+    if (m_selection.empty()) {
+      const entt::entity source = FirstMesh(*m_world);
+      if (source != entt::null) SelectEntity(source, false);
     }
+    DuplicateSelection();
   }
   ImGui::SameLine();
-  if (ImGui::Button(T("Delete", "删除")) && m_selected != entt::null) {
-    const std::string name = m_world->EntityName(m_selected);
-    if (m_world->DestroyEntity(m_selected)) {
-      Log(std::string(T("Deleted: ", "已删除: ")) + name);
-      m_selected = entt::null;
-      m_editEntity = entt::null;
-    }
-  }
+  if (ImGui::Button(T("Delete", "删除"))) DeleteSelection();
+  ImGui::SameLine();
+  ImGui::TextDisabled(T("(%zu selected)", "（已选 %zu）"), m_selection.size());
   ImGui::Separator();
   // P2 编辑器增强：按名字/类型做大小写不敏感的过滤。
   ImGui::SetNextItemWidth(-1.0f);
@@ -308,9 +661,9 @@ void Editor::DrawHierarchy() {
     ++visible;
     const std::string label = name + "  [" + type + "]" +
                               "##" + std::to_string(static_cast<std::uint32_t>(entity));
-    if (ImGui::Selectable(label.c_str(), entity == m_selected)) {
-      m_selected = entity;
-      SyncEditFields();
+    if (ImGui::Selectable(label.c_str(), IsSelected(entity))) {
+      // Ctrl+点击多选/取消，普通点击单选。
+      SelectEntity(entity, ImGui::GetIO().KeyCtrl);
     }
   }
   ImGui::EndChild();
@@ -330,14 +683,22 @@ void Editor::DrawInspector() {
     if (m_editEntity != m_selected) SyncEditFields();
     ImGui::Text("%s  [%s]", m_world->EntityName(m_selected).c_str(),
                 m_world->EntityType(m_selected).c_str());
+    if (m_selection.size() > 1) {
+      ImGui::TextDisabled(T("%zu entities selected (editing primary)",
+                            "已选 %zu 个实体（正在编辑主选中项）"),
+                          m_selection.size());
+    }
 
     if (ImGui::CollapsingHeader(T("Transform", "变换"), ImGuiTreeNodeFlags_DefaultOpen)) {
       bool changed = false;
       changed |= ImGui::DragFloat3(T("Position##transform", "位置##transform"), &m_editPosition.x, 0.05f,
                                    -100.0f, 100.0f, "%.2f");
+      TrackValueEdit(ValueTarget::Transform);
       changed |= ImGui::DragFloat(T("Rotation Y", "绕 Y 旋转"), &m_editRotation, 0.5f, -360.0f, 360.0f,
                                   "%.1f");
+      TrackValueEdit(ValueTarget::Transform);
       changed |= ImGui::DragFloat3(T("Scale", "缩放"), &m_editScale.x, 0.02f, 0.01f, 20.0f, "%.2f");
+      TrackValueEdit(ValueTarget::Transform);
       if (changed) {
         scene::Transform transform;
         transform.position = m_editPosition;
@@ -361,16 +722,22 @@ void Editor::DrawInspector() {
       bool changed = false;
       changed |= ImGui::DragFloat2(T("Size##sprite", "尺寸##sprite"), &sprite.size.x, 0.02f, 0.01f, 50.0f,
                                    "%.2f");
+      TrackValueEdit(ValueTarget::Sprite);
       changed |= ImGui::DragFloat(T("Rotation##sprite", "旋转##sprite"), &sprite.rotationDeg, 0.5f, -360.0f,
                                   360.0f, "%.1f");
+      TrackValueEdit(ValueTarget::Sprite);
       changed |= ImGui::ColorEdit4(T("Tint", "着色"), &sprite.tint.x);
+      TrackValueEdit(ValueTarget::Sprite);
       changed |= ImGui::DragFloat2(T("UV Min", "UV 最小值"), &sprite.uvMin.x, 0.005f, 0.0f, 1.0f, "%.3f");
+      TrackValueEdit(ValueTarget::Sprite);
       changed |= ImGui::DragFloat2(T("UV Max", "UV 最大值"), &sprite.uvMax.x, 0.005f, 0.0f, 1.0f, "%.3f");
+      TrackValueEdit(ValueTarget::Sprite);
       int layer = static_cast<int>(sprite.layer);
       if (ImGui::DragInt(T("Layer", "层"), &layer, 1, 0, 255)) {
         sprite.layer = static_cast<std::uint8_t>(layer);
         changed = true;
       }
+      TrackValueEdit(ValueTarget::Sprite);
       if (changed) m_world->SetSprite(m_selected, sprite);
     }
   }
@@ -380,29 +747,9 @@ void Editor::DrawInspector() {
   DrawPostFxSection();
 
   ImGui::Separator();
-  if (ImGui::Button(T("Save Scene", "保存场景"))) {
-    std::string error;
-    if (m_world->Save(kEditorScenePath, &error)) {
-      Log(std::string(T("Scene saved: ", "场景已保存: ")) + kEditorScenePath);
-    } else {
-      Log(std::string(T("Save failed: ", "保存失败: ")) + error);
-    }
-  }
+  if (ImGui::Button(T("Save Scene", "保存场景"))) SaveScene();
   ImGui::SameLine();
-  if (ImGui::Button(T("Load Scene", "加载场景"))) {
-    if (std::filesystem::exists(kEditorScenePath)) {
-      if (m_world->Load(kEditorScenePath, *m_rhi, *m_renderer)) {
-        m_selected = entt::null;
-        m_editEntity = entt::null;
-        SyncCameraFields();
-        Log(std::string(T("Scene loaded: ", "场景已加载: ")) + kEditorScenePath);
-      } else {
-        Log(T("Load failed", "加载失败"));
-      }
-    } else {
-      Log(T("No saved scene yet", "尚无保存的场景"));
-    }
-  }
+  if (ImGui::Button(T("Load Scene", "加载场景"))) LoadScene();
   ImGui::End();
 }
 
@@ -432,11 +779,17 @@ void Editor::DrawCameraSection() {
   SyncCameraFields();
   bool changed = false;
   changed |= ImGui::DragFloat3(T("Eye", "眼位"), &m_editEye.x, 0.05f, -200.0f, 200.0f, "%.2f");
+  TrackValueEdit(ValueTarget::Camera);
   changed |= ImGui::DragFloat(T("Yaw", "偏航"), &m_editYaw, 0.5f, -360.0f, 360.0f, "%.1f");
+  TrackValueEdit(ValueTarget::Camera);
   changed |= ImGui::DragFloat(T("Pitch", "俯仰"), &m_editPitch, 0.5f, -89.0f, 89.0f, "%.1f");
+  TrackValueEdit(ValueTarget::Camera);
   changed |= ImGui::DragFloat(T("FOV Y", "垂直视角"), &m_editFovY, 0.2f, 10.0f, 120.0f, "%.1f");
+  TrackValueEdit(ValueTarget::Camera);
   changed |= ImGui::DragFloat(T("Near", "近裁剪面"), &m_editNear, 0.005f, 0.01f, 10.0f, "%.3f");
+  TrackValueEdit(ValueTarget::Camera);
   changed |= ImGui::DragFloat(T("Far", "远裁剪面"), &m_editFar, 1.0f, 1.0f, 5000.0f, "%.1f");
+  TrackValueEdit(ValueTarget::Camera);
   if (changed) {
     if (m_editFar <= m_editNear + 0.01f) m_editFar = m_editNear + 0.01f;
     ApplyCameraFields();
@@ -459,16 +812,21 @@ void Editor::DrawLightingSection() {
   if (!ImGui::CollapsingHeader(T("Lighting", "光照"), ImGuiTreeNodeFlags_DefaultOpen)) return;
   render::Lighting& lighting = m_world->MutableLights();
   ImGui::DragFloat(T("Ambient", "环境光"), &lighting.ambient, 0.005f, 0.0f, 2.0f, "%.3f");
+  TrackValueEdit(ValueTarget::Lighting);
   int count = static_cast<int>(lighting.count);
   if (ImGui::SliderInt(T("Lights", "灯光数量"), &count, 0, 3)) {
     lighting.count = static_cast<std::uint32_t>(count < 0 ? 0 : count);
   }
+  TrackValueEdit(ValueTarget::Lighting);
   for (std::uint32_t i = 0; i < lighting.count && i < 3; ++i) {
     ImGui::PushID(static_cast<int>(i));
     ImGui::Text(T("Light %u", "灯光 %u"), i);
     ImGui::DragFloat3(T("Direction", "方向"), &lighting.lights[i].direction.x, 0.02f, -1.0f, 1.0f, "%.2f");
+    TrackValueEdit(ValueTarget::Lighting);
     ImGui::ColorEdit3(T("Color", "颜色"), &lighting.lights[i].color.x);
+    TrackValueEdit(ValueTarget::Lighting);
     ImGui::DragFloat(T("Intensity", "强度"), &lighting.lights[i].intensity, 0.02f, 0.0f, 8.0f, "%.2f");
+    TrackValueEdit(ValueTarget::Lighting);
     ImGui::PopID();
   }
 }

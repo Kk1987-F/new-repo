@@ -286,6 +286,51 @@ bool World::SetSprite(entt::entity entity, const SpriteRenderer& sprite) {
   return true;
 }
 
+bool World::GetMesh(entt::entity entity, MeshInstanceDesc* out) const {
+  const MeshRenderer* mesh = m_registry.try_get<MeshRenderer>(entity);
+  const Transform* transform = m_registry.try_get<Transform>(entity);
+  if (mesh == nullptr || transform == nullptr || out == nullptr) return false;
+  out->gltf = mesh->sourceGltf;
+  out->position = transform->position;
+  out->rotationY = transform->rotationYDeg;
+  out->scale = transform->scale;
+  return true;
+}
+
+entt::entity World::SpawnMesh(const MeshInstanceDesc& desc, const std::string& name,
+                              render::Renderer& renderer) {
+  if (desc.gltf.empty()) return entt::null;
+  stratum::asset::Mesh mesh;
+  std::string error;
+  if (!stratum::asset::LoadGltf(stratum::asset::DirectoryOf(m_scenePath) + desc.gltf, &mesh, &error)) {
+    std::fprintf(stderr, "stratum: SpawnMesh 装载失败 (%s): %s\n", desc.gltf.c_str(), error.c_str());
+    return entt::null;
+  }
+  return CreateMeshEntity(desc, mesh, name, renderer);
+}
+
+entt::entity World::SpawnSprite(const SpriteInstanceDesc& desc) {
+  Transform transform;
+  transform.position = desc.position;
+  SpriteRenderer sprite;
+  sprite.size = desc.size;
+  sprite.rotationDeg = desc.rotationDeg;
+  sprite.tint = desc.tint;
+  sprite.uvMin = desc.uvMin;
+  sprite.uvMax = desc.uvMax;
+  sprite.atlas = 0;
+  sprite.layer = static_cast<std::uint8_t>(desc.layer > 255u ? 255u : desc.layer);
+  sprite.worldSpace = true;
+  const entt::entity entity = m_registry.create();
+  m_registry.emplace<Name>(entity, Name{desc.name.empty() ? "sprite" : desc.name});
+  m_registry.emplace<Transform>(entity, transform);
+  m_registry.emplace<SpriteRenderer>(entity, sprite);
+  if (desc.spinDegreesPerSecond != 0.0f) {
+    m_registry.emplace<Spin>(entity, Spin{desc.spinDegreesPerSecond, 0.0f, 0.0f});
+  }
+  return entity;
+}
+
 bool World::DestroyEntity(entt::entity entity) {
   if (entity == entt::null || !m_registry.valid(entity)) return false;
   m_registry.destroy(entity);

@@ -51,8 +51,13 @@ class World {
   // 编辑器增强（P2）：世界空间 2D 的尺寸/旋转/着色/UV/layer 可直接编辑。
   bool GetSprite(entt::entity entity, SpriteRenderer* out) const;
   bool SetSprite(entt::entity entity, const SpriteRenderer& sprite);
+  // 编辑器：mesh 实体的完整描述（源 gltf + Transform），用于复制/撤销删除。
+  bool GetMesh(entt::entity entity, MeshInstanceDesc* out) const;
   bool DestroyEntity(entt::entity entity);
   entt::entity DuplicateEntity(entt::entity entity);
+  // 编辑器增强：按描述直接生成实体（撤销删除、粘贴、资源面板实例化用）。
+  entt::entity SpawnMesh(const MeshInstanceDesc& desc, const std::string& name, render::Renderer& renderer);
+  entt::entity SpawnSprite(const SpriteInstanceDesc& desc);
   bool Save(const std::string& path, std::string* error) const;
 
   // P2 调试绘制：实体世界空间 AABB（mesh 用局部 bounds 变换，sprite 用尺寸近似）。
